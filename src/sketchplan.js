@@ -28,6 +28,9 @@
               hazards, fixtures }]
      links  [{ id, from, to, kind: 'door' | 'locked' | 'open', path }]
      fixtures [{ type, at, confirmed }]: those in no room, in a corridor
+     walls  ['x,y,E' | 'x,y,S']: partitions on grid lines, the edge east or
+            south of a square, as the deck's thin walls are kept
+     doors  ['x,y']: a door against a partition, which stands in it
      unclear [what could not be read, said in words]
 
    A box is a compartment, a blob a chamber or a cavern; `cells` are a blob's
@@ -42,6 +45,7 @@ export const PENS = [
   { id: 'room', name: 'Room', note: 'Draw a loop. A loop that fills its own bounds is a compartment; a rounder one is a chamber.' },
   { id: 'passage', name: 'Passage', note: 'Draw a line from one room to another.' },
   { id: 'mark', name: 'Mark', note: 'Touch a room or a passage to mark it.' },
+  { id: 'wall', name: 'Wall', note: 'Draw a line across a room to split it: a partition on the grid lines nearest it, which the fog and sight stop at.' },
   { id: 'erase', name: 'Eraser', note: 'Click a stroke to take it off.' }
 ];
 export const MARKS = [
@@ -49,7 +53,8 @@ export const MARKS = [
   { id: 'objective', name: 'Objective', note: 'What they came for: an objective marker in the room.' },
   { id: 'lock', name: 'Lock', note: 'Drawn across a passage: its door is sealed.' },
   { id: 'hazard', name: 'Hazard', note: 'The room is on fire, or full of gas, or worse.' },
-  { id: 'fixture', name: 'Fixture', note: 'A terminal, a turret, a shrine or a vent, where you touch.' }
+  { id: 'fixture', name: 'Fixture', note: 'A terminal, a turret, a shrine or a vent, where you touch.' },
+  { id: 'door', name: 'Door', note: 'Touch a wall drawn across a room to put a door in it.' }
 ];
 export const LAYOUTS = [
   { id: 'decks', name: 'Voidship decks', note: 'Compartments as drawn, corridors that keep straight, bulkheads at their mouths.' },
@@ -193,7 +198,9 @@ export function readPlan(v) {
     if (links.length >= MAX_LINKS) break;
   }
   const unclear = (Array.isArray(src.unclear) ? src.unclear : []).filter((u) => typeof u === 'string').map((u) => u.slice(0, 200)).slice(0, 30);
-  return { rooms, links, fixtures: readFixtures(src.fixtures, 30), unclear };
+  const walls = [...new Set((Array.isArray(src.walls) ? src.walls : []).filter((w) => typeof w === 'string' && /^\d{1,3},\d{1,3},[ES]$/.test(w)))].slice(0, 2000);
+  const doors = [...new Set((Array.isArray(src.doors) ? src.doors : []).filter((d) => typeof d === 'string' && /^\d{1,3},\d{1,3}$/.test(d)))].slice(0, 200);
+  return { rooms, links, fixtures: readFixtures(src.fixtures, 30), walls, doors, unclear };
 }
 
 /* A stroke made lighter before it is kept: points closer than `eps` squares to

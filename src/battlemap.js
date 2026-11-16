@@ -2401,23 +2401,31 @@ export const WALL_N = 1, WALL_E = 2, WALL_S = 4, WALL_W = 8;
 /* Which sides of a floor cell face the void. Walls are never stored — a
    stored wall drifts out of step with the floor the moment a cell is erased,
    and then the map shows a bulkhead edging nothing. A void cell has no walls
-   of its own; the wall belongs to the floor beside it. */
-export function wallMask(floor, x, y) {
+   of its own; the wall belongs to the floor beside it.
+
+   Given the deck (its thin walls and its doors), a side on a thin wall
+   counts as a wall: a partition across a hall is drawn as the walls of the
+   two rooms it makes, each with its own side of it, the way an outer wall is
+   drawn, and with a gap where a door stands in it. */
+export function wallMask(floor, x, y, deck = null) {
   if (!isFloor(floor, x, y)) return 0;
-  return (isFloor(floor, x, y - 1) ? 0 : WALL_N)
-    | (isFloor(floor, x + 1, y) ? 0 : WALL_E)
-    | (isFloor(floor, x, y + 1) ? 0 : WALL_S)
-    | (isFloor(floor, x - 1, y) ? 0 : WALL_W);
+  const thin = deck && deck.walls ? deck : null;
+  const side = (dx, dy) => !isFloor(floor, x + dx, y + dy) || Boolean(thin && wallBetween(thin, x, y, dx, dy));
+  return (side(0, -1) ? WALL_N : 0) | (side(1, 0) ? WALL_E : 0) | (side(0, 1) ? WALL_S : 0) | (side(-1, 0) ? WALL_W : 0);
 }
 
 /* A corner pillar sits where two walls meet, and also where the diagonal
    alone is void — the inner corner of an L-shaped room, which a four-sided
-   mask cannot see. dx/dy pick the corner (-1/-1 is north-west). */
-export function cornerPillar(floor, x, y, dx, dy) {
+   mask cannot see. dx/dy pick the corner (-1/-1 is north-west). With the
+   thin walls, a pillar also stands wherever one of them reaches the corner,
+   so a partition meets the outer wall, and ends, the way a wall does. */
+export function cornerPillar(floor, x, y, dx, dy, deck = null) {
   if (!isFloor(floor, x, y)) return false;
-  return !isFloor(floor, x + dx, y)
-    || !isFloor(floor, x, y + dy)
-    || !isFloor(floor, x + dx, y + dy);
+  if (!isFloor(floor, x + dx, y) || !isFloor(floor, x, y + dy) || !isFloor(floor, x + dx, y + dy)) return true;
+  if (!deck || !deck.walls) return false;
+  const m = deck;
+  return wallBetween(m, x, y, dx, 0) || wallBetween(m, x, y, 0, dy)
+    || wallBetween(m, x + dx, y, 0, dy) || wallBetween(m, x, y + dy, dx, 0);
 }
 
 /* ------------------------------ thin walls ------------------------------
@@ -2431,11 +2439,28 @@ export const WALL_EAST = 1, WALL_SOUTH = 2;
 export function wallBetween(m, x, y, dx, dy) {
   const w = m && m.walls;
   if (!w) return false;
-  if (dx === 1) return Boolean(w[x + ',' + y] & WALL_EAST);
-  if (dx === -1) return Boolean(w[(x - 1) + ',' + y] & WALL_EAST);
-  if (dy === 1) return Boolean(w[x + ',' + y] & WALL_SOUTH);
-  if (dy === -1) return Boolean(w[x + ',' + (y - 1)] & WALL_SOUTH);
-  return false;
+  let bit = 0;
+  if (dx === 1) bit = w[x + ',' + y] & WALL_EAST;
+  else if (dx === -1) bit = w[(x - 1) + ',' + y] & WALL_EAST;
+  else if (dy === 1) bit = w[x + ',' + y] & WALL_SOUTH;
+  else if (dy === -1) bit = w[x + ',' + (y - 1)] & WALL_SOUTH;
+  if (!bit) return false;
+  // A door against a partition stands in it: the wall there is its doorway.
+  return !(inDoorway(m, x, y) || inDoorway(m, x + dx, y + dy));
+}
+
+/* A DOOR IN A PARTITION. A door put on a square with a thin wall on exactly
+   one side of it stands in that wall, which is then its doorway: the GM
+   draws the partition straight through and drops the door against it. Two
+   walls or more round the square (a corridor walled down both sides, a
+   corner) and the door is a door in that corridor, opening nothing. Derived,
+   never stored, so taking the door away closes the wall again. */
+function inDoorway(m, x, y) {
+  if (!m.doors || !m.doors[x + ',' + y]) return false;
+  const w = m.walls;
+  const sides = (w[x + ',' + y] & WALL_EAST ? 1 : 0) + (w[x + ',' + y] & WALL_SOUTH ? 1 : 0)
+    + (w[(x - 1) + ',' + y] & WALL_EAST ? 1 : 0) + (w[x + ',' + (y - 1)] & WALL_SOUTH ? 1 : 0);
+  return sides === 1;
 }
 
 /* A step from one square to the next on a line, diagonals included. A

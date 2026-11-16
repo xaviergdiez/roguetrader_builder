@@ -20,6 +20,9 @@
    DOORS go in the mouths: a bulkhead in the decks, a narrow passage in the
    caves; a locked passage's far door sealed; an open one none at all.
 
+   WALLS drawn across a room are partitions: thin walls on the deck's grid
+   lines (battlemap.js), wherever both sides of one are deck.
+
    MARKS go where they were marked; a fixture drawn in no room (a turret at a
    junction) on the floor nearest it, which is the corridor it stands in.
 
@@ -31,7 +34,7 @@
 
 import { makeRng, growDeck, newSeed } from './mapgen.js';
 import { roughen } from './caverns.js';
-import { readMap, EMPTY_MAP, HAZARD_TYPES, MARKER_TYPES, MIN_GRID, MAX_GRID } from './battlemap.js';
+import { readMap, EMPTY_MAP, HAZARD_TYPES, MARKER_TYPES, MIN_GRID, MAX_GRID, WALL_EAST, WALL_SOUTH } from './battlemap.js';
 
 const key = (x, y) => `${x},${y}`;
 const pk = (k) => k.split(',').map(Number);
@@ -252,8 +255,19 @@ export function deckFromPlan(plan, { cols, rows, layout = 'decks', seed, fill = 
     if (best) markers[best] = { type: f.type, label: f.confirmed === false ? '?' : '' };
     else unplaced.push(`A ${f.type} drawn away from any floor was left out.`);
   }
+  // Partitions, as thin walls: an edge kept by the square west or north of it.
+  const walls = {};
+  for (const e of plan.walls || []) {
+    const [x, y, side] = e.split(',');
+    const nx = Number(x) + (side === 'E' ? 1 : 0), ny = Number(y) + (side === 'S' ? 1 : 0);
+    if (!map.floor[`${x},${y}`] || !map.floor[`${nx},${ny}`]) continue;
+    walls[`${x},${y}`] = (walls[`${x},${y}`] || 0) | (side === 'E' ? WALL_EAST : WALL_SOUTH);
+  }
+  // Doors put in those walls: they stand in them (battlemap.js's doorway).
+  const deckDoors = { ...map.doors };
+  for (const k of plan.doors || []) if (map.floor[k] && !deckDoors[k]) deckDoors[k] = { kind: doorKind, state: cavern ? 'open' : 'closed' };
   return {
-    floor: map.floor, doors: map.doors, markers, hazards, start,
+    floor: map.floor, doors: deckDoors, markers, hazards, start, walls,
     rooms: Object.keys(roomCells).length, unplaced, seed: s, cols: w, rows: h
   };
 }

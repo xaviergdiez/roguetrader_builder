@@ -1006,6 +1006,9 @@ export default function BattleMap({
   const [deckMsg, setDeckMsg] = useState('');
   const [doorKind, setDoorKind] = useState('bulkhead');
   const [coverType, setCoverType] = useState('crates');
+  // A wall is drawn from the Cover tool as well as its own: structure, on the
+  // grid lines, where cover stands on squares.
+  const wallInHand = mode === 'wall' || (mode === 'cover' && coverType === 'wall');
   /* Which way the next barrier lies: 0 across the square, 1 standing up it.
      Only a low barrier has a direction worth choosing — crates, machinery and
      a pillar fill their square and are already turned by position so a run of
@@ -1846,6 +1849,7 @@ export default function BattleMap({
     const pts = simplify(cur.pts, 0.12);
     if (cur.pen === 'room' && pts.length < 3) { setSketchMsg('A room is a loop: draw round it.'); return; }
     if (cur.pen === 'passage' && pts.length < 2) { setSketchMsg('A passage is a line from one room to another.'); return; }
+    if (cur.pen === 'wall' && pts.length < 2) { setSketchMsg('A wall is a line across a room.'); return; }
     const st = readStroke({
       id: newStrokeId(), pen: cur.pen, pts,
       mark: cur.pen === 'mark' ? sketchMark : null,
@@ -2064,7 +2068,7 @@ export default function BattleMap({
       patch(opened ? { doors, contacts: noisePing(m, pos, 'door') } : { doors });
       return;
     }
-    if (mode === 'cover') {
+    if (mode === 'cover' && coverType !== 'wall') {
       const cover = { ...m.cover };
       const have = readCover(cover[k]);
       const want = writeCover(coverType, coverTurn);
@@ -2945,60 +2949,68 @@ export default function BattleMap({
 
     if (!overview) {
       // 3. Walls, derived from the floor every frame — never stored, so they
-      //    cannot disagree with the deck they edge.
-      const thick = Math.max(3, Math.floor(px * 0.16));
-      ctx.strokeStyle = theme.accent;
-      ctx.lineWidth = 1;
+      //    cannot disagree with the deck they edge. A thin wall across the
+      //    deck is drawn the same way, a side of it to each room it makes, so
+      //    a partition looks like the walls round it and meets them.
+      /* Drawn as STRUCTURE, apart from both the floor and the void: a
+         steel band a fifth of a square thick, the ground's accent along its
+         face, a dark seam along its back. Black, it vanished into a dark
+         ground on one side and the void on the other, and only a hairline
+         of accent said a wall was there at all. */
+      const thick = Math.max(4, Math.floor(px * 0.2));
+      const STEEL = 'rgba(62,68,79,0.97)';
+      const face = Math.max(1.5, px * 0.05);
       const line = (ax, ay, bx, by) => { ctx.beginPath(); ctx.moveTo(ax, ay); ctx.lineTo(bx, by); ctx.stroke(); };
       each(m.floor, (cx, cy) => {
         // A picture shows its own walls.
         if (bd && underPic(cx, cy)) return;
         const x0 = cx * px, y0 = cy * px;
-        const mask = wallMask(m.floor, cx, cy);
-        if (mask) {
-          ctx.fillStyle = 'rgba(8,10,14,0.92)';
-          if (mask & WALL_N) ctx.fillRect(x0, y0, px, thick);
-          if (mask & WALL_S) ctx.fillRect(x0, y0 + px - thick, px, thick);
-          if (mask & WALL_W) ctx.fillRect(x0, y0, thick, px);
-          if (mask & WALL_E) ctx.fillRect(x0 + px - thick, y0, thick, px);
-          if (mask & WALL_N) line(x0, y0 + thick, x0 + px, y0 + thick);
-          if (mask & WALL_S) line(x0, y0 + px - thick, x0 + px, y0 + px - thick);
-          if (mask & WALL_W) line(x0 + thick, y0, x0 + thick, y0 + px);
-          if (mask & WALL_E) line(x0 + px - thick, y0, x0 + px - thick, y0 + px);
-        }
-        // Corner pillars, including the inner corner a four-sided mask misses.
-        // Drawn as structure, not highlight: in the grid colour they lit every
-        // corner and buried the deck under confetti.
-        ctx.fillStyle = 'rgba(4,6,9,0.95)';
-        const c = thick + 1;
-        if (cornerPillar(m.floor, cx, cy, -1, -1)) ctx.fillRect(x0, y0, c, c);
-        if (cornerPillar(m.floor, cx, cy, 1, -1)) ctx.fillRect(x0 + px - c, y0, c, c);
-        if (cornerPillar(m.floor, cx, cy, -1, 1)) ctx.fillRect(x0, y0 + px - c, c, c);
-        if (cornerPillar(m.floor, cx, cy, 1, 1)) ctx.fillRect(x0 + px - c, y0 + px - c, c, c);
+        const mask = wallMask(m.floor, cx, cy, m);
+        const c = thick;
+        const pil = [[-1, -1], [1, -1], [-1, 1], [1, 1]].filter(([dx, dy]) => cornerPillar(m.floor, cx, cy, dx, dy, m));
+        if (!mask && !pil.length) return;
+        ctx.fillStyle = STEEL;
+        if (mask & WALL_N) ctx.fillRect(x0, y0, px, thick);
+        if (mask & WALL_S) ctx.fillRect(x0, y0 + px - thick, px, thick);
+        if (mask & WALL_W) ctx.fillRect(x0, y0, thick, px);
+        if (mask & WALL_E) ctx.fillRect(x0 + px - thick, y0, thick, px);
+        // Corner posts, including the inner corner a four-sided mask misses
+        // and the end of a partition, in the wall's own steel: in the grid
+        // colour they lit every corner and buried the deck under confetti.
+        for (const [dx, dy] of pil) ctx.fillRect(dx < 0 ? x0 : x0 + px - c, dy < 0 ? y0 : y0 + px - c, c, c);
+        if (!mask) return;
+        // The back of the wall: a dark seam on the grid line, between a wall
+        // and the void or between the two sides of a partition.
+        ctx.strokeStyle = 'rgba(0,0,0,0.85)'; ctx.lineWidth = 1;
+        if (mask & WALL_N) line(x0, y0 + 0.5, x0 + px, y0 + 0.5);
+        if (mask & WALL_S) line(x0, y0 + px - 0.5, x0 + px, y0 + px - 0.5);
+        if (mask & WALL_W) line(x0 + 0.5, y0, x0 + 0.5, y0 + px);
+        if (mask & WALL_E) line(x0 + px - 0.5, y0, x0 + px - 0.5, y0 + px);
+        // Its face, in the ground's accent, stopping where it meets the next.
+        ctx.strokeStyle = theme.accent; ctx.lineWidth = face;
+        const w0 = mask & WALL_W ? thick : 0, w1 = mask & WALL_E ? thick : 0;
+        const h0 = mask & WALL_N ? thick : 0, h1 = mask & WALL_S ? thick : 0;
+        if (mask & WALL_N) line(x0 + w0, y0 + thick, x0 + px - w1, y0 + thick);
+        if (mask & WALL_S) line(x0 + w0, y0 + px - thick, x0 + px - w1, y0 + px - thick);
+        if (mask & WALL_W) line(x0 + thick, y0 + h0, x0 + thick, y0 + px - h1);
+        if (mask & WALL_E) line(x0 + px - thick, y0 + h0, x0 + px - thick, y0 + px - h1);
       });
 
-      // 3a. Thin walls, on the grid lines between two squares of deck. Over a
-      //     picture the picture shows its own, so the table's screen leaves
-      //     these out and the GM's own shows them as a bright line to build
-      //     against; on the tiled ground they are drawn like any other wall.
+      // 3a. Thin walls over a picture: the picture shows its own walls, so
+      //     the table's screen leaves these out and the GM's own shows them as
+      //     a bright line to build against. On the tiled ground they are drawn
+      //     in 3, as walls.
       let anyThin = false;
       for (const _k in m.walls) { anyThin = true; break; }
-      if (anyThin && (!bd || !projecting || tab === 'build')) {
+      if (anyThin && bd && (!projecting || tab === 'build')) {
         ctx.save();
         ctx.lineCap = 'square';
-        const seg = (ax, ay, bx2, by2) => {
-          ctx.beginPath(); ctx.moveTo(ax, ay); ctx.lineTo(bx2, by2);
-          if (bd) {
-            ctx.strokeStyle = 'rgba(0,229,255,0.9)'; ctx.lineWidth = Math.max(2, px * 0.07); ctx.stroke();
-          } else {
-            ctx.strokeStyle = 'rgba(8,10,14,0.95)'; ctx.lineWidth = thick; ctx.stroke();
-            ctx.strokeStyle = theme.accent; ctx.lineWidth = 1; ctx.stroke();
-          }
-        };
+        ctx.strokeStyle = 'rgba(0,229,255,0.9)'; ctx.lineWidth = Math.max(2, px * 0.07);
+        const seg = (ax, ay, bx2, by2) => { ctx.beginPath(); ctx.moveTo(ax, ay); ctx.lineTo(bx2, by2); ctx.stroke(); };
         for (let x = c0 - 1; x <= c1; x++) {
           for (let y = r0 - 1; y <= r1; y++) {
             const bits = m.walls[x + ',' + y];
-            if (!bits) continue;
+            if (!bits || !underPic(x, y)) continue;
             if (bits & WALL_EAST) seg((x + 1) * px, y * px, (x + 1) * px, (y + 1) * px);
             if (bits & WALL_SOUTH) seg(x * px, (y + 1) * px, (x + 1) * px, (y + 1) * px);
           }
@@ -3392,7 +3404,7 @@ export default function BattleMap({
               const x0 = x * px, y0 = y * px;
               ctx.fillStyle = 'rgba(20,60,90,0.28)';
               ctx.fillRect(x0, y0, px, px);
-              const mask = wallMask(m.floor, x, y);
+              const mask = wallMask(m.floor, x, y, m);
               ctx.beginPath();
               if (mask & WALL_N) { ctx.moveTo(x0, y0); ctx.lineTo(x0 + px, y0); }
               if (mask & WALL_S) { ctx.moveTo(x0, y0 + px); ctx.lineTo(x0 + px, y0 + px); }
@@ -3557,7 +3569,7 @@ export default function BattleMap({
           const [x, y] = st.pts[0];
           ctx.beginPath(); ctx.arc(x * px, y * px, px * 0.32, 0, Math.PI * 2); ctx.stroke();
           ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-          ctx.fillText((({ start: 'S', objective: 'O', lock: 'L', hazard: 'H', fixture: 'F' })[st.mark] || '?') + (st.unsure ? '?' : ''), x * px, y * px);
+          ctx.fillText((({ start: 'S', objective: 'O', lock: 'L', hazard: 'H', fixture: 'F', door: 'D' })[st.mark] || '?') + (st.unsure ? '?' : ''), x * px, y * px);
           ctx.textAlign = 'left'; ctx.textBaseline = 'top';
           return;
         }
@@ -3566,7 +3578,21 @@ export default function BattleMap({
         if (st.pen === 'room' && st.pts.length > 2 && st !== strokeRef.current) ctx.closePath();
         ctx.stroke();
       };
-      const PEN_COLOUR = { room: 'rgba(255,214,120,0.95)', passage: 'rgba(120,220,255,0.95)', mark: 'rgba(255,140,200,0.95)' };
+      // Where a wall drawn across a room will stand: on the grid lines.
+      if (sketchPlan.walls && sketchPlan.walls.length) {
+        ctx.strokeStyle = 'rgba(205,212,224,0.9)';
+        ctx.lineWidth = Math.max(3, px * 0.12);
+        ctx.lineCap = 'square';
+        ctx.beginPath();
+        for (const e of sketchPlan.walls) {
+          const [wx, wy, side] = e.split(',');
+          const x = Number(wx), y = Number(wy);
+          if (side === 'E') { ctx.moveTo((x + 1) * px, y * px); ctx.lineTo((x + 1) * px, (y + 1) * px); } else { ctx.moveTo(x * px, (y + 1) * px); ctx.lineTo((x + 1) * px, (y + 1) * px); }
+        }
+        ctx.stroke();
+        ctx.lineCap = 'butt';
+      }
+      const PEN_COLOUR = { room: 'rgba(255,214,120,0.95)', passage: 'rgba(120,220,255,0.95)', mark: 'rgba(255,140,200,0.95)', wall: 'rgba(240,240,250,0.95)' };
       for (const st of sketch.strokes) drawStroke(st, PEN_COLOUR[st.pen], Math.max(2, px * 0.07));
       if (strokeRef.current) drawStroke({ ...strokeRef.current, mark: sketchMark }, '#ffffff', Math.max(2.5, px * 0.09));
       ctx.restore();
@@ -3815,7 +3841,7 @@ export default function BattleMap({
           // a green brush would read as "this adds deck".
           : mode === 'ground' ? 'rgba(0,229,255,0.35)'
             : 'rgba(46,204,113,0.4)');
-    } else if (hoverEdge && mode === 'wall') {
+    } else if (hoverEdge && wallInHand) {
       const e = hoverEdge;
       const on = hasWall(m.walls, e);
       ctx.save();
@@ -3908,7 +3934,7 @@ export default function BattleMap({
   }, [m, px, theme, hover, mode, tileId, rotation, brush, overlay, origin, aim, weapon, coneAngle, projecting,
       measureFrom, measureTo, measurement, showZones, showCalibration, seeable, shown, textureTick, caught,
       tokenTick, noiseKind, zoom, showOptions, startCells, lightScope, tab, mediaTick, hoverEdge, moving, trigId,
-      picOpen, picHover, areaId, strokeTick, sketchPlan, sketchPic, mapHandouts]);
+      picOpen, picHover, areaId, strokeTick, sketchPlan, sketchPic, mapHandouts, coverType]);
 
   // Scrolling and resizing the stage move the window over the deck.
   useEffect(() => {
@@ -4360,7 +4386,7 @@ export default function BattleMap({
     const d = deckFromPlan(sketchPlan, { cols: m.cols, rows: m.rows, layout: sketch.layout, seed, fill: sketch.fill });
     patch({
       floor: d.floor, doors: d.doors, markers: d.markers, hazards: d.hazards, start: d.start,
-      cover: {}, contacts: {}, explored: {}, viewpoint: null, walls: {},
+      cover: {}, contacts: {}, explored: {}, viewpoint: null, walls: d.walls,
       sketch: { ...sketch, seed }
     });
     setSketchMsg(`Built ${d.rooms} room${d.rooms === 1 ? '' : 's'} from the sketch (seed ${seed}).`
@@ -5487,8 +5513,8 @@ export default function BattleMap({
           <div className="rt-sechead"><h4>Sketch</h4></div>
           <p className="rt-bm-hint">
             Show the map what you mean. Draw each room as a loop with the Room pen (a loop that fills its corners is a
-            compartment, a rounder one a chamber), each passage as a line from one room to another, and mark what
-            matters. Generate from sketch builds the deck: rooms where you drew them, corridors along your lines, doors
+            compartment, a rounder one a chamber), each passage as a line from one room to another, a wall across a room
+            to split it, and mark what matters. Generate from sketch builds the deck: rooms where you drew them, corridors along your lines, doors
             where they meet. The sketch stays with the deck so it can be made again, and is left behind when the deck is
             published for play.
           </p>
@@ -6337,7 +6363,7 @@ export default function BattleMap({
           </span>
         )}
 
-        {mode === 'wall' && (
+        {wallInHand && (
           <span className="rt-bm-hint">
             A wall on a grid line, between two squares that are both deck: the walls of a room drawn over a picture, or a
             partition across a hall. Click a line to put one up, again to take it down; drag to draw a run. The fog,
@@ -6346,12 +6372,17 @@ export default function BattleMap({
         )}
 
         {mode === 'cover' && (<>
-          <select value={coverType} onChange={(e) => setCoverType(e.target.value)}>
-            {COVER_TYPES.map((c) => (
-              <option key={c.id} value={c.id}>
-                {c.name} · AP {c.ap} · {c.blocksSight ? 'blocks sight' : 'see over'}
-              </option>
-            ))}
+          <select value={coverType} aria-label="Cover or a wall" onChange={(e) => setCoverType(e.target.value)}>
+            <optgroup label="Structure">
+              <option value="wall">Wall · on a grid line · blocks passage and sight</option>
+            </optgroup>
+            <optgroup label="Cover">
+              {COVER_TYPES.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.name} · AP {c.ap} · {c.blocksSight ? 'blocks sight' : 'see over'}
+                </option>
+              ))}
+            </optgroup>
           </select>
           {/* Only the low barrier: it is the one cover with a direction. The
               rest fill their square, and are already turned by position so a
@@ -6620,11 +6651,11 @@ export default function BattleMap({
           onMouseMove={(e) => {
             const pos = posFromEvent(e);
             setHover(pos);
-            if (mode === 'wall') setHoverEdge(edgeFromEvent(e));
+            if (wallInHand) setHoverEdge(edgeFromEvent(e));
             if (picDragRef.current) return;      // the window is following the drag
             if (picOpen) { const h = picHit(fracFromEvent(e)); if (h !== picHover) setPicHover(h); }
             if (spaceRef.current || panOnRef.current || rHeldRef.current) return;   // panning, or turning the map
-            if (e.buttons === 1 && mode === 'wall') { strokeWall(e, false); return; }
+            if (e.buttons === 1 && wallInHand) { strokeWall(e, false); return; }
             if (mode === 'sketch') { if (e.buttons === 1) moveStroke(fracFromEvent(e)); return; }
             if (e.buttons === 1 && (mode === 'paint' || mode === 'erase' || mode === 'ground' || mode === 'obscure'
               || (mode === 'light' && lightScope === 'brush') || (mode === 'trigger' && tab === 'build')
@@ -6648,7 +6679,7 @@ export default function BattleMap({
               const hit = picHit(f);
               if (hit) { startPictureDrag(hit, f); return; }
             }
-            if (e.button === 0 && mode === 'wall') { strokeWall(e, true); return; }
+            if (e.button === 0 && wallInHand) { strokeWall(e, true); return; }
             if (e.button === 0 && mode === 'sketch') { startStroke(fracFromEvent(e)); return; }
             if (e.button === 0) applyAt(posFromEvent(e), false, e.shiftKey, e.altKey, e.ctrlKey || e.metaKey);
           }}

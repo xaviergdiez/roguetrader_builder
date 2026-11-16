@@ -6,6 +6,8 @@ import {
 } from './sketchread.js';
 import { readReading } from '../lib/sketchprompt.js';
 import { deckFromPlan } from './plandeck.js';
+import { wallEdges } from './sketchread.js';
+import { regionAt, readMap, EMPTY_MAP } from './battlemap.js';
 
 // A hand-drawn rectangle: corners a little round, the line a little shaky.
 const rect = (x, y, w, h) => {
@@ -194,6 +196,54 @@ const strokes = [
   assert.ok(Math.abs(mx - (3 + (x0 - place.x) / 2)) < 0.02 && Math.abs(my - (4 + (y0 - place.y) / 2)) < 0.02, 'every point moves and scales with it');
   assert.deepEqual(moveStrokes(moved, to, place).map((st) => st.pts.map(([x, y]) => [Math.round(x), Math.round(y)])),
     got.map((st) => st.pts.map(([x, y]) => [Math.round(x), Math.round(y)])), 'and back');
+}
+
+/* ---- a wall across a room ---- */
+{
+  // Drawn by hand a little off the line between columns 4 and 5.
+  assert.deepEqual(wallEdges([[5.1, 1], [4.9, 2.6], [5.05, 5]]).sort(), ['4,1,E', '4,2,E', '4,3,E', '4,4,E'], 'down the nearest grid line, not across it');
+  assert.deepEqual(wallEdges([[1, 3.2], [6, 2.8]]).sort(), ['1,2,S', '2,2,S', '3,2,S', '4,2,S', '5,2,S'], 'and across');
+  // Slanted, it is a staircase: every step walled, so nothing gets round it.
+  const slant = wallEdges([[0, 1], [9, 5]]);           // wall to wall across a 9 by 6 room
+  const walls = {};
+  for (const e of slant) { const [x, y, sd] = e.split(','); walls[`${x},${y}`] = (walls[`${x},${y}`] || 0) | (sd === 'E' ? 1 : 2); }
+  const floor = {};
+  for (let x = 0; x < 9; x++) for (let y = 0; y < 6; y++) floor[`${x},${y}`] = true;
+  const split = readMap({ ...EMPTY_MAP, cols: 12, rows: 8, floor, walls });
+  const above = regionAt(split, { x: 7, y: 0 }).map((c) => `${c.x},${c.y}`);
+  assert.ok(above.length > 4 && !above.includes('1,5'), 'a slanted wall splits a room with no gap: ' + above.length + ' squares on one side');
+  assert.deepEqual(wallEdges([[3, 3]]), [], 'a dot is no wall');
+
+  // Through the plan to the deck: a hall split in two.
+  const plan = planFromStrokes([
+    { id: 'a', pen: 'room', pts: rect(1, 1, 8, 4) },
+    { id: 'w', pen: 'wall', pts: [[5, 1], [5, 5]] }
+  ], { cols: 20, rows: 12 });
+  assert.equal(plan.walls.length, 4);
+  assert.match(describePlan(plan), /4 squares of wall/);
+  const d = deckFromPlan(plan, { cols: 20, rows: 12, seed: 'W1' });
+  assert.equal(Object.keys(d.walls).length, 4, 'the deck has the partition');
+  const deck = readMap({ ...EMPTY_MAP, cols: 20, rows: 12, floor: d.floor, doors: d.doors, walls: d.walls });
+  const west = regionAt(deck, { x: 2, y: 2 }).map((c) => `${c.x},${c.y}`);
+  assert.ok(west.includes('4,2') && !west.includes('5,2'), 'and the fog stops at it');
+  // A door touched to it: it stands in the wall, and opens it in play.
+  const withDoor = planFromStrokes([
+    { id: 'a', pen: 'room', pts: rect(1, 1, 8, 4) },
+    { id: 'w', pen: 'wall', pts: [[5, 1], [5, 5]] },
+    { id: 'd', pen: 'mark', mark: 'door', pts: [[5.3, 2.5]] },
+    { id: 'x', pen: 'mark', mark: 'door', pts: [[2, 4]] }
+  ], { cols: 20, rows: 12 });
+  assert.deepEqual(withDoor.doors, ['5,2'], 'on the mark\'s side of the wall nearest it');
+  assert.ok(withDoor.unclear.some((u) => /door touches no wall/.test(u)), 'and one touching no wall is said');
+  assert.match(describePlan(withDoor), /4 squares of wall, 1 door in them/);
+  const dd = deckFromPlan(withDoor, { cols: 20, rows: 12, seed: 'W1' });
+  assert.ok(dd.doors['5,2'], 'the deck has the door');
+  const dm = readMap({ ...EMPTY_MAP, cols: 20, rows: 12, floor: dd.floor, doors: dd.doors, walls: dd.walls });
+  const westSide = regionAt(dm, { x: 2, y: 2 }).map((c) => `${c.x},${c.y}`);
+  assert.ok(westSide.includes('5,2') && !westSide.includes('6,2'), 'seen from the west half, and the fog stops at it');
+  // A wall drawn out in the void builds nothing.
+  const off = deckFromPlan(planFromStrokes([{ id: 'a', pen: 'room', pts: rect(1, 1, 4, 4) }, { id: 'w', pen: 'wall', pts: [[10, 1], [10, 6]] }], { cols: 20, rows: 12 }), { cols: 20, rows: 12, seed: 'W1' });
+  assert.deepEqual(off.walls, {}, 'only between two squares of deck');
 }
 
 console.log('sketchplan.js and sketchread.js OK');

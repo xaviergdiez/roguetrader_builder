@@ -19,7 +19,7 @@ import {
   textureAdvice, SQUARE_TOLERANCE, expandMap, expandPlan, groundsUsed, tokensNeeded,
   readCover, writeCover,
   TILE_CATALOG, tileById, TILE_CATEGORIES, stampCells, paintCells, isFloor,
-  cellKey, parseKey, wallMask, cornerPillar, floorBounds, lineBlocked,
+  cellKey, parseKey, wallMask, cornerPillar, WALL_EAST as THIN_EAST, wallBetween, floorBounds, lineBlocked,
   WALL_N, WALL_E, WALL_S, WALL_W,
   DOOR_STATES, nextDoorState, doorBlocks, MARKER_TYPES, markerTypeById,
   setStartRoom, startPlay, playDoor, rotateMap, roomsOf, doorsOf, roomFog,
@@ -249,6 +249,21 @@ import { GEAR } from './gear.js';
   assert.equal(wallMask(ell, 1, 1), 0, 'still open on all four sides');
   assert.equal(cornerPillar(ell, 1, 1, 1, 1), true, 'but the diagonal is void');
   assert.equal(cornerPillar({}, 0, 0, -1, -1), false, 'void has no pillars');
+  // A partition across the room: a thin wall on the line east of column 0,
+  // rows 0 and 1. Each side of it is a wall side of its square, and a pillar
+  // stands wherever it reaches a corner.
+  const part = { walls: { '0,0': THIN_EAST, '0,1': THIN_EAST } };
+  assert.equal(wallMask(room, 0, 1, part), WALL_W | WALL_E, 'the partition is the east wall of the square west of it');
+  assert.equal(wallMask(room, 1, 1, part), WALL_W, 'and the west wall of the one east of it');
+  assert.equal(wallMask(room, 0, 2, part), WALL_W | WALL_S, 'where it stops, the room is open again');
+  assert.equal(wallMask(room, 1, 1), 0, 'without the thin walls, nothing changes');
+  assert.equal(cornerPillar(room, 1, 1, -1, 1, part), true, 'a pillar where the partition ends');
+  assert.equal(cornerPillar(room, 2, 1, -1, -1, part), false, 'and none a square away');
+  assert.equal(cornerPillar(room, 1, 1, -1, 1), false, 'nor without it');
+  // A door against the partition stands in it: a gap in the wall, with posts.
+  const withDoor = { ...part, doors: { '1,0': { kind: 'bulkhead', state: 'closed' } } };
+  assert.equal(wallMask(room, 0, 0, withDoor) & WALL_E, 0, 'the doorway is open in the drawing');
+  assert.equal(wallMask(room, 0, 1, withDoor) & WALL_E, WALL_E, 'the rest of the partition stands');
 }
 
 /* ---- bounds ---- */
@@ -2700,6 +2715,38 @@ console.log('battlemap.check.mjs: play lists passed');
   assert.equal(grown.walls['0,0'], WALL_EAST);
   assert.equal(grown.walls['8,0'], WALL_EAST, 'the flipped copy has it between its own two squares');
 }
+/* ---- partitions: through, part way, and with a door in them ---- */
+{
+  const hall = {};
+  for (let x = 0; x <= 7; x++) for (let y = 0; y <= 3; y++) hall[`${x},${y}`] = true;
+  const across = { '3,0': 1, '3,1': 1, '3,2': 1, '3,3': 1 };     // the line east of column 3, all the way
+  const has = (cells, x, y) => cells.some((c) => c.x === x && c.y === y);
+  const base = { cols: 10, rows: 6, floor: hall, fog: true, start: { x: 1, y: 1 } };
+
+  // Drawn straight through, with a door dropped against it: the door is its doorway.
+  const door = { kind: 'bulkhead', state: 'closed' };
+  let m = readMap({ ...base, walls: across, doors: { '4,1': { ...door } } });
+  let west = regionAt(m, { x: 1, y: 1 });
+  assert.ok(has(west, 4, 1) && !has(west, 5, 1), 'the door is seen from the west half, and nothing past it');
+  m = readMap({ ...m, ...startPlay(m) });
+  m = readMap({ ...m, ...playDoor(m, { x: 4, y: 1 }, 'open') });
+  assert.ok(visibleExplored(m)['6,2'], 'opening it brings the east half in');
+  m = readMap({ ...m, ...playDoor(m, { x: 4, y: 1 }, 'closed') });
+  assert.ok(!visibleExplored(m)['6,2'] && visibleExplored(m)['1,1'], 'shutting it takes the east half back');
+  // Taken away, the partition is whole again.
+  const shut = readMap({ ...base, walls: across, doors: {} });
+  assert.ok(!has(regionAt(shut, { x: 1, y: 1 }), 4, 1), 'no door, no way through');
+  // A door in a corridor walled down both sides opens nothing.
+  const corridor = readMap({ ...base, walls: { '2,0': 2, '2,1': 2 }, doors: { '2,1': { ...door } } });
+  assert.equal(wallBetween(corridor, 2, 1, 0, 1), true, 'its walls stay walls');
+
+  // Part way across: one room for the fog, but nothing is seen through it.
+  const part = readMap({ ...base, walls: { '3,0': 1, '3,1': 1 }, doors: {} });
+  assert.ok(has(regionAt(part, { x: 1, y: 0 }), 6, 0), 'the fog goes round the end of it: still one room');
+  assert.ok(lineBlocked(part, { x: 1, y: 0 }, { x: 6, y: 0 }), 'but a line straight through it is blocked');
+  assert.ok(!lineBlocked(part, { x: 1, y: 3 }, { x: 6, y: 3 }), 'and one past its end is not');
+}
+
 console.log('battlemap.check.mjs: thin walls passed');
 
 /* ---- what a template catches ---- */

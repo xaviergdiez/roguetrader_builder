@@ -13,6 +13,10 @@
    nearest within reach of it; its squares are the ones the line was drawn
    through, which the generator follows. An end in no room is a dead end.
 
+   WALLS. A wall stroke is a partition, laid on the grid lines nearest the
+   line drawn: along whichever way the line mostly runs, stepping where it
+   slants, with no gap at a step for the fog to leak through.
+
    MARKS. A mark lands on the room it is in, or, a lock, on the passage it is
    drawn across; a fixture in no room stands in the corridor where it was
    drawn. A mark that lands on nothing is said so in `unclear`.
@@ -182,7 +186,66 @@ export function planFromStrokes(strokes, { cols = 500, rows = 500 } = {}) {
       r.fixtures.push({ type: s.detail || 'cogitator', at: [Math.floor(cx), Math.floor(cy)], confirmed: !s.unsure });
     }
   }
-  return { ...readPlan({ rooms, links, fixtures, unclear }), strokesOf: Object.fromEntries([...rooms, ...links].map((x) => [x.id, x.stroke])) };
+  const walls = new Set();
+  for (const s of list.filter((x) => x.pen === 'wall')) for (const e of wallEdges(s.pts)) walls.add(e);
+  // A door touched to a wall: on the square on the mark's side of the wall
+  // edge nearest it, where it stands in the wall (battlemap.js's doorway).
+  const doors = [];
+  for (const s of list.filter((x) => x.pen === 'mark' && x.mark === 'door')) {
+    const [mx, my] = centroid(s.pts);
+    let best = null, d = 1;
+    for (const e of walls) {
+      const [ex, ey, side] = e.split(',');
+      const x = Number(ex), y = Number(ey);
+      // The middle of the edge, and the square either side of it.
+      const [cx, cy] = side === 'E' ? [x + 1, y + 0.5] : [x + 0.5, y + 1];
+      const g = Math.hypot(mx - cx, my - cy);
+      if (g >= d) continue;
+      d = g;
+      const far = side === 'E' ? mx > cx : my > cy;
+      best = far ? (side === 'E' ? `${x + 1},${y}` : `${x},${y + 1}`) : `${x},${y}`;
+    }
+    if (best) { if (!doors.includes(best)) doors.push(best); } else unclear.push('A door touches no wall, and was left out.');
+  }
+  return { ...readPlan({ rooms, links, fixtures, walls: [...walls], doors, unclear }), strokesOf: Object.fromEntries([...rooms, ...links].map((x) => [x.id, x.stroke])) };
+}
+
+/* The grid edges a wall line is laid on, as 'x,y,E' (the line east of square
+   x,y) and 'x,y,S' (south of it). Each stretch of the line is walked a square
+   at a time along whichever way it mostly runs, the wall on the grid line
+   nearest it there; where it steps to the next line over, the step is walled
+   too, so a slanted wall is a staircase with no gaps. */
+export function wallEdges(pts) {
+  const out = new Set();
+  if (!Array.isArray(pts) || pts.length < 2) return [];
+  for (let i = 0; i < pts.length - 1; i++) {
+    const [ax, ay] = pts[i], [bx, by] = pts[i + 1];
+    const across = Math.abs(bx - ax) >= Math.abs(by - ay);
+    if (across) {
+      const x0 = Math.round(Math.min(ax, bx)), x1 = Math.round(Math.max(ax, bx));
+      let last = null;
+      for (let x = x0; x < x1; x++) {
+        const t = (x + 0.5 - ax) / ((bx - ax) || 1);
+        const Y = Math.round(ay + (by - ay) * t);
+        if (Y < 1 || x < 0) continue;
+        out.add(`${x},${Y - 1},S`);
+        if (last != null && last !== Y) for (let r = Math.min(last, Y); r < Math.max(last, Y); r++) if (x >= 1) out.add(`${x - 1},${r},E`);
+        last = Y;
+      }
+    } else {
+      const y0 = Math.round(Math.min(ay, by)), y1 = Math.round(Math.max(ay, by));
+      let last = null;
+      for (let y = y0; y < y1; y++) {
+        const t = (y + 0.5 - ay) / ((by - ay) || 1);
+        const X = Math.round(ax + (bx - ax) * t);
+        if (X < 1 || y < 0) continue;
+        out.add(`${X - 1},${y},E`);
+        if (last != null && last !== X) for (let c = Math.min(last, X); c < Math.max(last, X); c++) if (y >= 1) out.add(`${c},${y - 1},S`);
+        last = X;
+      }
+    }
+  }
+  return [...out];
 }
 
 /* The plan in a line, for the GM to check before generating. */
@@ -197,6 +260,10 @@ export function describePlan(plan) {
   if (locked) parts.push(`${locked} locked`);
   const open = plan.links.filter((l) => l.kind === 'open').length;
   if (open) parts.push(`${open} open`);
+  const nw = (plan.walls || []).length;
+  if (nw) parts.push(`${nw} square${nw === 1 ? '' : 's'} of wall`);
+  const nd = (plan.doors || []).length;
+  if (nd) parts.push(`${nd} door${nd === 1 ? '' : 's'} in ${nw === 1 ? 'it' : 'them'}`);
   const named = (r) => r.name || r.id;
   const start = plan.rooms.find((r) => r.tags.includes('start'));
   if (start) parts.push(`the start in ${named(start)}`);

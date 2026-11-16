@@ -357,6 +357,9 @@ export const EMPTY_MAP = {
   // What the GM drew to make it (sketchplan.js): kept so the deck can be
   // made again, and left behind when it is published for play.
   sketch: null,
+  // The saved deck a published map came from, so what a mission ties to that
+  // deck's things (maphandouts.js) is found on the table's copy too.
+  deck: null,
   /* PER-CELL GROUND. One deck is rarely one terrain: a boarding action runs
      from the ice outside to the deck plate inside, and an agri-world fight
      crosses ploughed soil, an irrigation ditch and the rockcrete apron.
@@ -1027,7 +1030,8 @@ export function readMap(m) {
     motion: src.motion !== false,
     triggers: readTriggers(src.triggers),
     areas: readAreas(src.areas),
-    sketch: readSketch(src.sketch)
+    sketch: readSketch(src.sketch),
+    deck: typeof src.deck === 'string' && /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(src.deck) ? src.deck : null
   };
 }
 
@@ -1364,6 +1368,27 @@ export function concealArea(map, pos) {
   const explored = { ...m.explored };
   for (const c of regionAt(m, pos)) delete explored[cellKey(c.x, c.y)];
   return explored;
+}
+
+/* The things on a deck something can be tied to (a handout on the map,
+   maphandouts.js): its markers (terminals, turrets, shrines, vents,
+   objectives…) and its cover (crates, barricades, tanks…), named, top to
+   bottom and left to right. */
+export function thingsOn(map) {
+  const out = [];
+  const markers = (map && map.markers) || {};
+  const cover = (map && map.cover) || {};
+  for (const [at, mk] of Object.entries(markers)) {
+    const t = MARKER_TYPES.find((x) => x.id === (mk && mk.type));
+    if (t && /^\d{1,3},\d{1,3}$/.test(at)) out.push({ at, name: (mk.label && mk.label.trim()) || t.name });
+  }
+  for (const [at, c] of Object.entries(cover)) {
+    const r = readCover(c);
+    const t = r && COVER_TYPES.find((x) => x.id === r.id);
+    if (t && /^\d{1,3},\d{1,3}$/.test(at) && !markers[at]) out.push({ at, name: t.name });
+  }
+  const yx = (k) => { const [x, y] = k.split(',').map(Number); return y * 1000 + x; };
+  return out.sort((a, b) => yx(a.at) - yx(b.at));
 }
 
 /* ------------------------------ cogitator terminals ------------------------------
@@ -2023,7 +2048,8 @@ export function publishMap(saved) {
     // Every trap set again: last session's sprung tripwire is tonight's.
     triggers: rearmAll(s.map.triggers),
     // The sketch made the deck; the table plays the deck.
-    sketch: null
+    sketch: null,
+    deck: saved && typeof saved.id === 'string' ? saved.id : s.map.deck
   };
 }
 

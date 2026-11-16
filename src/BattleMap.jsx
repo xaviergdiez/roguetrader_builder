@@ -38,6 +38,7 @@ import { deckFromPlan } from './plandeck.js';
 import { STOCK_EXAMPLES, stockExample, readExample, exampleFromMap, deckFromExample } from './wfc.js';
 import { SKETCH_SOURCES, MAX_READ_NOTE } from '../lib/sketchprompt.js';
 import GenerateFloor from './GenerateFloor.jsx';
+import { TableHandout } from './HandoutsPanel.jsx';
 import { placeOver, deckPlanMask, pictureForSketch, readSketchPicture } from './genai.js';
 import useBackdropMedia from './useBackdropMedia.js';
 import { measureMedia } from './measureMedia.js';
@@ -911,6 +912,9 @@ const BAND_COLOUR = {
   extreme: 'rgba(231,76,60,0.7)'
 };
 
+// One empty set for every map with none, so its drawing is not redone each render.
+const NO_HANDOUTS = {};
+
 export default function BattleMap({
   map, onChange, historyKey = null, win = null, encounters = [], customThemes = [], onSaveTheme = null,
   decks = [], onSaveDeck = null, onLoadDeck = null, onDeleteDeck = null, onNeedTexture = null,
@@ -928,7 +932,11 @@ export default function BattleMap({
      off, as { id, name }, for its pickers; what to do when triggers go off
      (play the sound, put up the handout, tell the GM); and what went off
      last, held by the owner so every copy of the map shows the same note. */
-  cues = [], handouts = [], onTriggers = null, sprung = null, onDismissSprung = null
+  cues = [], handouts = [], onTriggers = null, sprung = null, onDismissSprung = null,
+  /* HANDOUTS ON THE MAP (maphandouts.js): what the missions have tied to
+     things on this deck, by square. Working the thing in play puts its
+     handout up over the map, in whichever window the map is in. */
+  mapHandouts = NO_HANDOUTS
 }) {
   const m = useMemo(() => readMap(map), [map]);
   const theme = resolveTheme(m.theme, customThemes);
@@ -1230,6 +1238,7 @@ export default function BattleMap({
      squares, fractions and all, kept in a ref and redrawn by a tick so a
      stroke does not write the deck at every point), and what was said about
      the last Generate. */
+  const [handoutUp, setHandoutUp] = useState(null);
   const [sketchPen, setSketchPen] = useState('room');
   const [sketchMark, setSketchMark] = useState('start');
   const [sketchHazard, setSketchHazard] = useState('fire');
@@ -2172,10 +2181,16 @@ export default function BattleMap({
       // Tech-Use test is the table's; this records how it went. A burnt-out
       // one does nothing — that is what burnt out means.
       const term = terminalAt(m, pos);
+      const tied = mapHandouts[k];
       if (term) {
         if (term.state !== 'dead') patch(setTerminal(m, pos, term.state === 'open' ? 'locked' : 'open'));
+        // Getting in is what gives up what is in it.
+        if (tied && term.state === 'locked') setHandoutUp(tied);
         return;
       }
+      // A thing with a handout tied to it, once the party can see it, is
+      // worked rather than walked into: its handout goes up.
+      if (tied && (!shown || shown[k])) { setHandoutUp(tied); return; }
       // A turret is switched off and on, as a terminal is got into.
       const tur = turretAt(m, pos);
       if (tur) { patch(setTurret(m, pos, { state: tur.state === 'active' ? 'off' : 'active' })); return; }
@@ -3557,6 +3572,29 @@ export default function BattleMap({
       ctx.restore();
     }
 
+    // 6b5. Handouts on the map: a small seal on each thing a mission has tied
+    //      one to, for the GM, never on the table's screen while it is played.
+    if (!projecting || tab === 'build') {
+      ctx.save();
+      const r = Math.max(4, px * 0.15);
+      for (const at of Object.keys(mapHandouts)) {
+        const [hx, hy] = at.split(',').map(Number);
+        if (hx < c0 || hx > c1 || hy < r0 || hy > r1) continue;
+        const cx = hx * px + px - r - 2, cy = hy * px + r + 2;
+        ctx.fillStyle = 'rgba(232,194,90,0.95)';
+        ctx.strokeStyle = 'rgba(20,14,4,0.9)';
+        ctx.lineWidth = 1.5;
+        ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+        // A folded sheet: the handout waiting there.
+        ctx.beginPath();
+        ctx.moveTo(cx - r * 0.5, cy - r * 0.35); ctx.lineTo(cx + r * 0.5, cy - r * 0.35);
+        ctx.lineTo(cx + r * 0.5, cy + r * 0.4); ctx.lineTo(cx - r * 0.5, cy + r * 0.4); ctx.closePath();
+        ctx.moveTo(cx - r * 0.5, cy - r * 0.35); ctx.lineTo(cx, cy + r * 0.05); ctx.lineTo(cx + r * 0.5, cy - r * 0.35);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
     // 6c. Contacts. The fight is played with miniatures, so these are not
     //     models on a board — they are what the GM knows and the auspex
     //     leaks. A ping is drawn OVER the fog on purpose: that is the whole
@@ -3870,7 +3908,7 @@ export default function BattleMap({
   }, [m, px, theme, hover, mode, tileId, rotation, brush, overlay, origin, aim, weapon, coneAngle, projecting,
       measureFrom, measureTo, measurement, showZones, showCalibration, seeable, shown, textureTick, caught,
       tokenTick, noiseKind, zoom, showOptions, startCells, lightScope, tab, mediaTick, hoverEdge, moving, trigId,
-      picOpen, picHover, areaId, strokeTick, sketchPlan, sketchPic]);
+      picOpen, picHover, areaId, strokeTick, sketchPlan, sketchPic, mapHandouts]);
 
   // Scrolling and resizing the stage move the window over the deck.
   useEffect(() => {
@@ -6637,6 +6675,9 @@ export default function BattleMap({
       {/* Deliberately outside the toolbars' own gate: the map is run with the
           options hidden on a projector, and a question asked there has to be
           answerable without first bringing the toolbars back. */}
+      {/* A handout on the map, put up by working the thing it is tied to. */}
+      {handoutUp && <TableHandout handout={handoutUp} onClose={() => setHandoutUp(null)} />}
+
       {ask && (
         <div className="rt-bm-askwrap" role="presentation"
           onMouseDown={(e) => { if (e.target === e.currentTarget) closeAsk(false); }}>

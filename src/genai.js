@@ -55,6 +55,14 @@ export async function generatePicture({ target, describe = '', environment = '',
   return new File([blob], `${target === 'void' ? 'Generated sky' : 'Generated floor'}.${ext}`, { type });
 }
 
+/* A picture for a handout on the map: what it is of, dressed as its kind
+   shows things (lib/mapprompt.js), in the shape asked for. One of the day's
+   images. A Blob, to be kept in this browser like an uploaded one. */
+export async function generateHandoutPicture({ describe = '', kind = 'pict', aspect = '4:3' }) {
+  const res = await post('/api/generate-texture', { kind: 'handout', describe, handoutKind: kind, aspect });
+  return res.blob();
+}
+
 /* The picture cut to a shape the video model makes (16:9 or 9:16, whichever
    is nearer), from its middle, at 720p. Answers the frame as base64 and
    which part of the picture it is, as fractions, so the clip can be laid over

@@ -5,7 +5,12 @@ import { reveal } from './gsapcdn.js';
 /* One handout, dressed as what it is: a data-slate's green screen, a vox
    log's amber print, an astropath's message, a pict, a sealed missive. The
    same drawing on the table's screen, in the GM's preview and in a player's
-   hand, so what the GM prepares is what the table sees. */
+   hand, so what the GM prepares is what the table sees.
+
+   A picture or a clip goes in one column, the words and any recording in the
+   other, and the two sit side by side where there is room and one above the
+   other where there is not; either alone takes the whole width. So a handout
+   fits however much or little of each it has. */
 
 // The kind's own heading, the way the thing itself would print it.
 const HEADS = {
@@ -16,7 +21,7 @@ const HEADS = {
   missive: ''
 };
 
-export default function HandoutView({ handout, image = null, big = false, animate = false, children = null }) {
+export default function HandoutView({ handout, image = null, video = null, audio = null, big = false, animate = false, children = null }) {
   const ref = useRef(null);
   useEffect(() => {
     if (animate && ref.current) reveal(ref.current);
@@ -27,8 +32,21 @@ export default function HandoutView({ handout, image = null, big = false, animat
     <article ref={ref} className={`rt-ho rt-ho-${kind.id}${big ? ' big' : ''}`} aria-label={`${kind.name}: ${handoutLabel(handout)}`}>
       {HEADS[kind.id] ? <div className="rt-ho-head">{HEADS[kind.id]}</div> : null}
       {handout.title ? <h3 className="rt-ho-title">{handout.title}</h3> : null}
-      {image ? <img className="rt-ho-img" src={image} alt={handout.title || kind.name} /> : null}
-      {handout.text ? <div className="rt-ho-text">{handout.text}</div> : null}
+      <div className="rt-ho-body">
+        {image || video ? (
+          <div className="rt-ho-media">
+            {image ? <img className="rt-ho-img" src={image} alt={handout.title || kind.name} /> : null}
+            {/* Played when it is put up: the GM's click is what put it there. */}
+            {video ? <video className="rt-ho-video" src={video} controls autoPlay={big} playsInline /> : null}
+          </div>
+        ) : null}
+        {handout.text || audio ? (
+          <div className="rt-ho-words">
+            {audio ? <audio className="rt-ho-audio" src={audio} controls autoPlay={big && !video} /> : null}
+            {handout.text ? <div className="rt-ho-text">{handout.text}</div> : null}
+          </div>
+        ) : null}
+      </div>
       {kind.id === 'missive' ? <div className="rt-ho-seal" aria-hidden="true" /> : null}
       {children}
     </article>

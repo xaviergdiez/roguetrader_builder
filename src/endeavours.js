@@ -22,6 +22,7 @@
 
 import { readDebrief, readInquisitionJournal } from './patrons.js';
 import { readScenes } from './scenes.js';
+import { readMapHandouts } from './maphandouts.js';
 
 /* ------------------------------ objective kinds ------------------------------ */
 
@@ -141,7 +142,9 @@ export function readMission(m) {
     // An Inquisition mission's debriefing: evidence, Superiority, Legitimacy.
     ...(src && src.debrief ? { debrief: readDebrief(src.debrief) } : {}),
     // The evening laid out in scenes (scenes.js), GM-only.
-    ...(src && Array.isArray(src.scenes) && src.scenes.length ? { scenes: readScenes(src.scenes) } : {})
+    ...(src && Array.isArray(src.scenes) && src.scenes.length ? { scenes: readScenes(src.scenes) } : {}),
+    // Handouts tied to things on its decks (maphandouts.js), GM-only.
+    ...(src && Array.isArray(src.mapHandouts) && src.mapHandouts.length ? { mapHandouts: readMapHandouts(src.mapHandouts) } : {})
   };
 }
 
@@ -270,8 +273,9 @@ export function redactEndeavour(end, { isGm = false } = {}) {
   const { diary, inquisition, ...pub } = end;
   const missions = (end.missions || [])
     .map((m) => {
-      // The scenes are how the GM runs the evening, not the party's to read.
-      const { scenario, debrief, scenes, ...rest } = m;
+      // The scenes are how the GM runs the evening, not the party's to read,
+      // and what is waiting for them on the decks is for them to find.
+      const { scenario, debrief, scenes, mapHandouts, ...rest } = m;
       // The sub-plots are secret; sides and concept are what the table plays.
       const shown = scenario ? { ...scenario, subplots: [] } : null;
       // Legitimacy is the GM's own count, never the player's to read.

@@ -15,7 +15,8 @@
 
 import { requireUser } from "../lib/auth.js";
 import {
-  buildTexturePrompt, buildSpritesPrompt, buildVoidSpritesPrompt, buildBackdropPrompt, IMAGE_ASPECTS
+  buildTexturePrompt, buildSpritesPrompt, buildVoidSpritesPrompt, buildBackdropPrompt, buildHandoutPrompt,
+  IMAGE_ASPECTS, HANDOUT_ASPECTS
 } from "../lib/mapprompt.js";
 import {
   buildSketchReadPrompt, readReading, READING_SCHEMA, READ_IMAGE_TYPES, MAX_READ_IMAGE_CHARS
@@ -149,6 +150,11 @@ export default async function handler(req, res) {
       prompt = buildBackdropPrompt({ ...body, aspect, masked: Boolean(mask) });
       imageConfig = { aspectRatio: aspect, imageSize: "2K" };
       if (mask) images.push(mask);
+    } else if (body.kind === "handout") {
+      // A picture for a handout on the map (maphandouts.js), in the shape it
+      // will be shown at.
+      prompt = buildHandoutPrompt(body);
+      imageConfig = { aspectRatio: HANDOUT_ASPECTS.includes(body.aspect) ? body.aspect : "4:3" };
     } else prompt = buildTexturePrompt(body);
     const { buf, mime } = await callGeminiImage(prompt, apiKey.trim(), imageConfig, images);
     res.setHeader("Content-Type", mime);

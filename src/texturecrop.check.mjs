@@ -67,13 +67,13 @@ const BOX = 300;
   // existing habit around the upload button changes under the GM.
   const c = centreCrop(1000, 500, BOX);
   const r = cropRect({ imgW: 1000, imgH: 500, box: BOX, ...c });
-  assert.deepEqual(r, { sx: 250, sy: 0, size: 500 }, 'the middle 500 of a 1000x500');
+  assert.deepEqual(r, { sx: 250, sy: 0, size: 500, sw: 500, sh: 500 }, 'the middle 500 of a 1000x500');
 
   const p = cropRect({ imgW: 500, imgH: 1000, box: BOX, ...centreCrop(500, 1000, BOX) });
-  assert.deepEqual(p, { sx: 0, sy: 250, size: 500 }, 'and of a portrait');
+  assert.deepEqual(p, { sx: 0, sy: 250, size: 500, sw: 500, sh: 500 }, 'and of a portrait');
 
   const sq = cropRect({ imgW: 800, imgH: 800, box: BOX, ...centreCrop(800, 800, BOX) });
-  assert.deepEqual(sq, { sx: 0, sy: 0, size: 800 }, 'a square image is taken whole');
+  assert.deepEqual(sq, { sx: 0, sy: 0, size: 800, sw: 800, sh: 800 }, 'a square image is taken whole');
 }
 
 /* ---- the cut-out stays inside the source ---- */
@@ -165,6 +165,19 @@ const BOX = 300;
   assert.ok(Number.isFinite(r.sx) && Number.isFinite(r.sy) && r.size >= 1);
   assert.ok(Number.isFinite(dragBy(junk, NaN, NaN).x));
   assert.ok(Number.isFinite(zoomTo(junk, 'nonsense').scale));
+}
+
+/* ---- a window of its own height (a handout's picture, 16:9) ---- */
+{
+  const W = 320, H = 180;
+  const c = centreCrop(1000, 1000, W, H);
+  assert.equal(c.scale, 0.32, 'a square picture covers a wide window by its width');
+  assert.deepEqual(cropRect({ imgW: 1000, imgH: 1000, ...c }), { sx: 0, sy: 219, size: 563, sw: 1000, sh: 563 }, 'its middle band');
+  const down = dragBy(c, 0, -9999);
+  assert.equal(down.y, H - 1000 * c.scale, 'dragged up as far as it goes, its foot at the window\'s foot');
+  const z = zoomTo(c, c.scale * 2);
+  const r = cropRect({ imgW: 1000, imgH: 1000, ...z });
+  assert.ok(r.sw === 500 && Math.abs(r.sh - 281) <= 1 && Math.abs(r.sx - 250) <= 1, 'zoomed about the middle: ' + JSON.stringify(r));
 }
 
 console.log('texturecrop.js: all checks passed');

@@ -229,14 +229,17 @@ export default function HandoutsPanel({ homebrew, setHomebrew, bridgeCode = null
 }
 
 /* ON THE TABLE'S SCREEN: the handout over whatever the projector is showing,
-   until the GM takes it off. Its picture is read from this browser here,
-   not handed in, so it outlasts the panel it was shown from. */
+   until the GM takes it off. Its picture (and a handout on the map's clip and
+   recording, maphandouts.js) is read from this browser here, not handed in,
+   so it outlasts the panel it was shown from. */
 export function TableHandout({ handout, onClose }) {
   const picture = useLocalPicture(handout && handout.image);
+  const video = useLocalPicture(handout && handout.video);
+  const audio = useLocalPicture(handout && handout.audio);
   if (!handout) return null;
   return (
     <div className="rt-ho-stage" role="dialog" aria-label="Handout on the table's screen">
-      <HandoutView handout={handout} image={picture} big animate />
+      <HandoutView handout={handout} image={picture} video={video} audio={audio} big animate />
       <button type="button" className="rt-ho-close" onClick={onClose} aria-label="Take it off the screen">{'\u00d7'}</button>
     </div>
   );

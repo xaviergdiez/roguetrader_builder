@@ -15,7 +15,9 @@
    THE INVARIANT, and everything below exists to hold it: the scaled image
    always covers the window completely. No gap, at any scale, at any offset.
 
-   Coordinates: `box` is the window's side in CSS pixels. `x`,`y` are the
+   Coordinates: `box` is the window's side in CSS pixels, or its width when
+   `boxH` gives it a height of its own (a handout's picture is cut to 4:3 or
+   16:9, not only square; a floor tile is always square). `x`,`y` are the
    scaled image's top-left corner relative to the window's top-left, so they
    are zero or negative. `scale` multiplies source pixels to CSS pixels.
    See texturecrop.check.mjs. */
@@ -28,10 +30,10 @@ const num = (v, fallback = 0) => {
 /* The smallest scale that still covers the window. Below this the image
    would show daylight at one edge, so this is the floor for every other
    calculation here, not a suggestion. */
-export function coverScale(imgW, imgH, box) {
-  const w = num(imgW), h = num(imgH), b = num(box);
-  if (w <= 0 || h <= 0 || b <= 0) return 1;
-  return Math.max(b / w, b / h);
+export function coverScale(imgW, imgH, box, boxH = box) {
+  const w = num(imgW), h = num(imgH), b = num(box), bh = num(boxH, b);
+  if (w <= 0 || h <= 0 || b <= 0 || bh <= 0) return 1;
+  return Math.max(b / w, bh / h);
 }
 
 /* How far in the GM may push it. Past 4x the covering scale a 512px tile is
@@ -39,8 +41,8 @@ export function coverScale(imgW, imgH, box) {
    and a limit that bites is kinder than a blurred floor discovered later. */
 export const MAX_SCALE_FACTOR = 4;
 
-export function scaleBounds(imgW, imgH, box) {
-  const min = coverScale(imgW, imgH, box);
+export function scaleBounds(imgW, imgH, box, boxH = box) {
+  const min = coverScale(imgW, imgH, box, boxH);
   return { min, max: min * MAX_SCALE_FACTOR };
 }
 
@@ -53,44 +55,47 @@ export function scaleBounds(imgW, imgH, box) {
    and a return that dropped imgW/imgH/box would need the caller to spread
    them back on every step; forgetting to is silent, because the next clamp
    then reads them as zero, decides nothing can move, and pins the picture. */
-export function clampCrop({ imgW, imgH, box, scale, x, y }) {
-  const w = num(imgW), h = num(imgH), b = num(box);
-  const { min, max } = scaleBounds(w, h, b);
+export function clampCrop({ imgW, imgH, box, boxH, scale, x, y }) {
+  const w = num(imgW), h = num(imgH), b = num(box), bh = num(boxH, b);
+  const { min, max } = scaleBounds(w, h, b, bh);
   const s = Math.min(max, Math.max(min, num(scale, min)));
 
   // The scaled image's size, and therefore how far it may slide before its
   // far edge comes inside the window.
   const sw = w * s, sh = h * s;
   const nx = Math.min(0, Math.max(b - sw, num(x)));
-  const ny = Math.min(0, Math.max(b - sh, num(y)));
-  return { imgW: w, imgH: h, box: b, scale: s, x: nx, y: ny };
+  const ny = Math.min(0, Math.max(bh - sh, num(y)));
+  return { imgW: w, imgH: h, box: b, boxH: bh, scale: s, x: nx, y: ny };
 }
 
 /* The middle, at the scale that takes in as much as possible. This is exactly
    what the old centre-crop did, and it is deliberately still the starting
    point: someone who uploads a floor and presses straight through gets the
    same tile they got before this existed. */
-export function centreCrop(imgW, imgH, box) {
-  const w = num(imgW), h = num(imgH), b = num(box);
-  const scale = coverScale(w, h, b);
+export function centreCrop(imgW, imgH, box, boxH = box) {
+  const w = num(imgW), h = num(imgH), b = num(box), bh = num(boxH, b);
+  const scale = coverScale(w, h, b, bh);
   return clampCrop({
-    imgW: w, imgH: h, box: b, scale,
+    imgW: w, imgH: h, box: b, boxH: bh, scale,
     x: (b - w * scale) / 2,
-    y: (b - h * scale) / 2
+    y: (bh - h * scale) / 2
   });
 }
 
 /* The square to cut out of the SOURCE image, in source pixels. This is what
    the canvas is handed, so it is rounded and held inside the image: a
    half-pixel over the edge is a line of transparent that tiles into a grid
-   of its own across the deck. */
-export function cropRect({ imgW, imgH, box, scale, x, y }) {
-  const w = Math.round(num(imgW)), h = Math.round(num(imgH)), b = num(box);
-  const c = clampCrop({ imgW: w, imgH: h, box: b, scale, x, y });
-  const size = Math.max(1, Math.min(w, h, Math.round(b / c.scale)));
-  const sx = Math.max(0, Math.min(w - size, Math.round(-c.x / c.scale)));
-  const sy = Math.max(0, Math.min(h - size, Math.round(-c.y / c.scale)));
-  return { sx, sy, size };
+   of its own across the deck. With a window of its own height, the cut is
+   `sw` by `sh` (and `size` is the square's side, as it always was). */
+export function cropRect({ imgW, imgH, box, boxH, scale, x, y }) {
+  const w = Math.round(num(imgW)), h = Math.round(num(imgH)), b = num(box), bh = num(boxH, b);
+  const c = clampCrop({ imgW: w, imgH: h, box: b, boxH: bh, scale, x, y });
+  const sw = Math.max(1, Math.min(w, Math.round(b / c.scale)));
+  const sh = Math.max(1, Math.min(h, Math.round(bh / c.scale)));
+  const size = Math.min(sw, sh);
+  const sx = Math.max(0, Math.min(w - sw, Math.round(-c.x / c.scale)));
+  const sy = Math.max(0, Math.min(h - sh, Math.round(-c.y / c.scale)));
+  return { sx, sy, size, sw, sh };
 }
 
 /* Dragging. The pointer moves in CSS pixels and so does the offset, so this
@@ -104,15 +109,15 @@ export function dragBy(state, dx, dy) {
 /* Zooming about the window's centre, so the thing being looked at stays put
    instead of running off toward a corner. */
 export function zoomTo(state, nextScale) {
-  const b = num(state.box);
+  const b = num(state.box), bh = num(state.boxH, b);
   const cur = clampCrop(state);
-  const { min, max } = scaleBounds(state.imgW, state.imgH, b);
+  const { min, max } = scaleBounds(state.imgW, state.imgH, b, bh);
   const s = Math.min(max, Math.max(min, num(nextScale, cur.scale)));
   const k = s / cur.scale;
   // Where the window's centre sits in the image, held across the change.
   return clampCrop({
     ...state, scale: s,
     x: b / 2 - (b / 2 - cur.x) * k,
-    y: b / 2 - (b / 2 - cur.y) * k
+    y: bh / 2 - (bh / 2 - cur.y) * k
   });
 }

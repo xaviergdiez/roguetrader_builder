@@ -100,6 +100,8 @@ import AmbiencePanel from './AmbiencePanel.jsx';
 import HandoutsPanel, { TableHandout, PlayerHandouts } from './HandoutsPanel.jsx';
 import { readHandouts, handoutLabel } from './handouts.js';
 import ScenesPanel from './ScenesPanel.jsx';
+import MapHandoutsPanel from './MapHandoutsPanel.jsx';
+import { handoutsOnDeck } from './maphandouts.js';
 import Curtain from './Curtain.jsx';
 import { readScenes, readTonight, TONIGHT_KEY } from './scenes.js';
 import { getBoard as getAmbienceBoard, playCue } from './ambienceEngine.js';
@@ -1973,7 +1975,24 @@ const CSS = `
 .rt-ho-head{font-family:var(--mono);font-size:11px;letter-spacing:.2em;margin-bottom:8px;opacity:.85;}
 .rt-ho-title{margin:0 0 10px;font-family:var(--display);font-size:18px;letter-spacing:.04em;}
 .rt-ho-text{white-space:pre-wrap;font-size:15px;}
-.rt-ho-img{display:block;max-width:100%;max-height:420px;margin:0 auto 12px;border:1px solid rgba(255,255,255,.18);}
+/* The handout's body: what it shows beside what it says, wrapping to one
+   above the other when the screen is too narrow for both (HandoutView). */
+.rt-ho-body{display:flex;flex-wrap:wrap;gap:14px 22px;align-items:flex-start;}
+.rt-ho-media{flex:1 1 300px;min-width:0;display:flex;flex-direction:column;align-items:center;gap:10px;}
+.rt-ho-words{flex:1 1 260px;min-width:0;display:flex;flex-direction:column;gap:10px;}
+.rt-ho-img,.rt-ho-video{display:block;max-width:100%;max-height:420px;margin:0;object-fit:contain;border:1px solid rgba(255,255,255,.18);background:#000;}
+.rt-ho-audio{width:100%;min-height:36px;}
+/* Handouts on the map (MapHandoutsPanel). */
+.rt-mhos{margin-top:18px;}
+.rt-mho-edit{display:flex;flex-direction:column;gap:10px;margin-top:10px;padding:12px;border:1px solid var(--brass-dim);}
+.rt-mho-edit .rt-field{flex:1;min-width:160px;}
+.rt-mho-media{display:flex;flex-wrap:wrap;gap:12px;}
+.rt-mho-slot{flex:1 1 200px;min-width:0;display:flex;flex-direction:column;align-items:flex-start;gap:6px;}
+.rt-mho-thumb{max-width:180px;max-height:120px;object-fit:contain;border:1px solid var(--brass-dim);background:#000;}
+.rt-mho-gen{display:flex;flex-direction:column;gap:8px;}
+.rt-crop{display:flex;flex-direction:column;gap:8px;}
+.rt-crop-win{position:relative;overflow:hidden;border:1px solid var(--gold);background:#000;cursor:grab;touch-action:none;}
+.rt-crop-win img{position:absolute;max-width:none;user-select:none;pointer-events:none;}
 .rt-ho-dataslate{background:repeating-linear-gradient(180deg,rgba(0,0,0,0) 0 2px,rgba(0,0,0,.22) 2px 3px),#07140c;
   border-color:#2f6b45;color:#8fe0a8;font-family:var(--mono);box-shadow:0 0 24px rgba(80,220,140,.12) inset;}
 .rt-ho-dataslate .rt-ho-title{font-family:var(--mono);color:#b6f5c9;}
@@ -1993,7 +2012,8 @@ const CSS = `
 .rt-ho.big .rt-ho-head{font-size:15px;}
 .rt-ho.big .rt-ho-title{font-size:30px;}
 .rt-ho.big .rt-ho-text{font-size:24px;}
-.rt-ho.big .rt-ho-img{max-height:62vh;}
+.rt-ho.big .rt-ho-img,.rt-ho.big .rt-ho-video{max-height:62vh;}
+.rt-ho.big .rt-ho-words{max-height:66vh;overflow:auto;}
 .rt-ho-stage{position:fixed;inset:0;z-index:60;display:flex;align-items:center;justify-content:center;
   background:rgba(2,3,5,.78);padding:4vh 4vw;}
 .rt-curtain{position:fixed;inset:0;z-index:80;background:#000;opacity:0;visibility:hidden;pointer-events:none;}
@@ -4007,6 +4027,11 @@ export default function RogueTraderBuilder({ me, cloud }) {
   const activeMap = designing ? activeDeck.map : liveMap;
   // What the map's undo history belongs to: one deck's own, or the live map's.
   const activeMapKey = designing ? activeDeck.id : 'live';
+  // What the missions have tied to things on the deck in hand (maphandouts.js):
+  // the deck being drawn, or the one the live map was published from.
+  const mapHandouts = useMemo(
+    () => handoutsOnDeck(readEndeavours(homebrew && homebrew.endeavours), designing ? activeDeck.id : liveMap.deck),
+    [homebrew, designing, activeDeck && activeDeck.id, liveMap.deck]);   // eslint-disable-line react-hooks/exhaustive-deps
   const setActiveMap = (next) => {
     if (designing) {
       setDecks((prev) => prev.map((d) => (d.id === activeDeck.id ? { ...d, map: next, dirty: true } : d)));
@@ -5083,7 +5108,8 @@ export default function RogueTraderBuilder({ me, cloud }) {
           createDeck={createDeck} renameDeck={renameDeck} deleteDeck={deleteDeck}
           mapView={mapView} setMapView={setMapView}
           activeMap={activeMap} setActiveMap={setActiveMap} activeMapKey={activeMapKey}
-          tableHandout={tableHandout} setTableHandout={setTableHandout} triggerProps={triggerProps}
+          tableHandout={tableHandout} setTableHandout={setTableHandout} triggerProps={{ ...triggerProps, mapHandouts }}
+          loadDeck={fetchDeck}
           fadeTable={fadeTable}
           onClose={() => setGmOpen(false)}
         />
@@ -5111,6 +5137,7 @@ export default function RogueTraderBuilder({ me, cloud }) {
               onChange={setActiveMap}
               historyKey={activeMapKey}
               win={win}
+              mapHandouts={mapHandouts}
               /* The projector needs the saved grounds too, or a deck built on
                  one would quietly fall back to a built-in theme out there. */
               /* THE SAVE BUTTON IN HERE WAS DEAD. The window had the picker
@@ -10264,7 +10291,7 @@ function GmPanelBase({ onLore, fleet, setFleet, combat, setCombat, blueprint, se
   decks, deckErr, deckId, openDeck, createDeck, renameDeck, deleteDeck,
   mapView, setMapView, activeMap, setActiveMap, activeMapKey,
   tableHandout = null, setTableHandout = () => {}, triggerProps = {},
-  fadeTable = async (fn) => fn(), onClose }) {
+  fadeTable = async (fn) => fn(), loadDeck = null, onClose }) {
   const dialogRef = useRef(null);
   useEffect(() => {
     const el = dialogRef.current;
@@ -11141,6 +11168,10 @@ function GmPanelBase({ onLore, fleet, setFleet, combat, setCombat, blueprint, se
             <ScenesPanel journal={journal} editMission={editMission} sources={sceneSources}
               running={tonight && tonight.endId === journal.id ? tonight : null}
               onRun={(mid, i) => runScene(journal.id, mid, i)} />
+
+            {/* What the party finds by working things on the decks: put up
+                over the map when they do. See maphandouts.js. */}
+            <MapHandoutsPanel journal={journal} editMission={editMission} decks={decks} loadDeck={loadDeck} />
           </>
         );
       })()}

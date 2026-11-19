@@ -134,7 +134,10 @@ function roomNear(rooms, x, y) {
 const centroid = (pts) => [pts.reduce((n, p) => n + p[0], 0) / pts.length, pts.reduce((n, p) => n + p[1], 0) / pts.length];
 const MARK_NAME = { start: 'a start mark', objective: 'an objective mark', lock: 'a lock', hazard: 'a hazard mark', fixture: 'a fixture' };
 
-export function planFromStrokes(strokes, { cols = 500, rows = 500 } = {}) {
+export function planFromStrokes(strokes, { cols = 500, rows = 500, floor = null } = {}) {
+  // The deck already drawn under the sketch, if any: a passage drawn onto it
+  // is joined to it by Add to the deck, so it is not called a dead end.
+  const onDeck = (pt) => Boolean(floor && pt && floor[`${Math.floor(pt[0])},${Math.floor(pt[1])}`]);
   const rooms = [];
   const links = [];
   const fixtures = [];
@@ -150,8 +153,16 @@ export function planFromStrokes(strokes, { cols = 500, rows = 500 } = {}) {
     const a = roomNear(rooms, s.pts[0][0], s.pts[0][1]);
     const b = roomNear(rooms, s.pts[s.pts.length - 1][0], s.pts[s.pts.length - 1][1]);
     if (a && b && a === b) { unclear.push(`A passage leaves room ${a.id} and comes back to it, and was left out.`); continue; }
-    if (!a && !b) unclear.push('A passage touches no room at either end: drawn as a corridor on its own.');
-    else if (!a || !b) unclear.push(`A passage from room ${(a || b).id} ends in no room: a dead end.`);
+    const first = s.pts[0], last = s.pts[s.pts.length - 1];
+    if (!a && !b) {
+      unclear.push(onDeck(first) || onDeck(last)
+        ? 'A passage runs onto the deck: Add to the deck joins it there.'
+        : 'A passage touches no room at either end: drawn as a corridor on its own.');
+    } else if (!a || !b) {
+      unclear.push(onDeck(a ? last : first)
+        ? `A passage from room ${(a || b).id} runs onto the deck: Add to the deck joins it there; Generate from sketch leaves it a dead end.`
+        : `A passage from room ${(a || b).id} ends in no room: a dead end.`);
+    }
     links.push({ id: `l${links.length + 1}`, stroke: s.id, from: a ? a.id : null, to: b ? b.id : null, kind: s.detail === 'open' ? 'open' : 'door', path: cellsAlong(s.pts) });
   }
   for (const s of list.filter((x) => x.pen === 'mark')) {

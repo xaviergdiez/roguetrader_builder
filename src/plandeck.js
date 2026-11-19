@@ -29,6 +29,12 @@
    THE REST of the grid can be filled with rooms by the ordinary generator
    (mapgen.js's growDeck), joined to what was drawn.
 
+   ONTO A DECK ALREADY DRAWN (`onto`), the sketch is added to it rather than
+   put in its place: everything on it stays, its floor is kept a square from
+   the new rooms as the rooms are from each other, and a passage drawn onto it
+   is routed to the part of it the line ends on, with a door at its mouth
+   there; one drawn between two parts of it joins them.
+
    Seeded, like every deck: the same plan and seed always make the same deck.
    See plandeck.check.mjs. */
 
@@ -147,7 +153,7 @@ function route({ w, h, owner, from, to, goalCell, path, cavern, rng, corridor })
 }
 
 /* { floor, doors, markers, hazards, start, rooms, unplaced, seed, cols, rows } */
-export function deckFromPlan(plan, { cols, rows, layout = 'decks', seed, fill = false } = {}) {
+export function deckFromPlan(plan, { cols, rows, layout = 'decks', seed, fill = false, onto = null } = {}) {
   const w = clampGrid(cols, 30), h = clampGrid(rows, 20);
   const s = seed || newSeed();
   const cavern = layout === 'caverns';
@@ -156,6 +162,28 @@ export function deckFromPlan(plan, { cols, rows, layout = 'decks', seed, fill = 
   const owner = new Map();
   const roomCells = {};
   const inBounds = (x, y) => x >= 1 && y >= 1 && x < w - 1 && y < h - 1;
+  const base = onto ? readMap(onto) : null;
+  // The deck already drawn is taken ground, kept apart from the new rooms.
+  const DECK = '#deck';
+  if (base) for (const k of Object.keys(base.floor)) owner.set(k, DECK);
+  // The part of it a square is in: its floor, flooded through its doors.
+  const pieceOf = new Map();
+  const pieceAt = ([x, y]) => {
+    const k0 = key(x, y);
+    if (owner.get(k0) !== DECK) return null;
+    if (pieceOf.has(k0)) return pieceOf.get(k0);
+    const cells = [k0];
+    const seen = new Set(cells);
+    for (let i = 0; i < cells.length && cells.length < 20000; i++) {
+      const [cx, cy] = pk(cells[i]);
+      for (const [dx, dy] of N4) {
+        const nk = key(cx + dx, cy + dy);
+        if (!seen.has(nk) && base.floor[nk]) { seen.add(nk); cells.push(nk); }
+      }
+    }
+    for (const c of cells) pieceOf.set(c, cells);
+    return cells;
+  };
 
   for (const r of plan.rooms) {
     let cells = (r.shape === 'blob' ? r.cells : boxCells(r.box)).filter((k) => {
@@ -169,15 +197,19 @@ export function deckFromPlan(plan, { cols, rows, layout = 'decks', seed, fill = 
     for (const k of cells) owner.set(k, r.id);
   }
 
-  const floor = {};
+  const floor = base ? { ...base.floor } : {};
   for (const cells of Object.values(roomCells)) for (const k of cells) floor[k] = true;
-  const doors = {};
+  const doors = base ? { ...base.doors } : {};
+  const added = new Set();          // the doors this sketch puts in, not the deck's own
   const corridor = new Set();
   const doorKind = cavern ? 'passage' : 'bulkhead';
-  const setDoor = (k, state) => { if (k && !doors[k]) doors[k] = { kind: doorKind, state }; };
+  const setDoor = (k, state) => { if (k && !doors[k]) { doors[k] = { kind: doorKind, state }; added.add(k); } };
 
   for (const l of plan.links) {
-    const A = l.from && roomCells[l.from], B = l.to && roomCells[l.to];
+    // An end in no room, drawn onto the deck already there, goes to it.
+    const A = (l.from && roomCells[l.from]) || (!l.from && l.path.length ? pieceAt(l.path[0]) : null);
+    const B = (l.to && roomCells[l.to]) || (!l.to && l.path.length ? pieceAt(l.path[l.path.length - 1]) : null);
+    if (A && B && A === B) { unplaced.push(`The passage ${l.id} runs from one part of the deck back into the same part.`); continue; }
     const lrng = makeRng(`${s}|link|${l.id}`);
     if (!A && !B) {
       // A corridor touching no room: laid along the line as drawn.
@@ -196,9 +228,9 @@ export function deckFromPlan(plan, { cols, rows, layout = 'decks', seed, fill = 
     // The mouths: the first square out of the first room, the last before the second.
     setDoor(cells[0], 'closed');
     if (otherRoom && cells.length > 1) setDoor(cells[cells.length - 1], l.kind === 'locked' ? 'jammed' : 'closed');
-    if (l.kind === 'locked' && (!otherRoom || cells.length === 1)) doors[cells[0]] = { kind: doorKind, state: 'jammed' };
+    if (l.kind === 'locked' && (!otherRoom || cells.length === 1)) { doors[cells[0]] = { kind: doorKind, state: 'jammed' }; added.add(cells[0]); }
   }
-  if (cavern) for (const k of Object.keys(doors)) if (doors[k].state === 'closed') doors[k].state = 'open';
+  if (cavern) for (const k of added) if (doors[k].state === 'closed') doors[k].state = 'open';
 
   let map = readMap({ ...EMPTY_MAP, cols: w, rows: h, floor, doors });
   if (fill) {
@@ -206,9 +238,9 @@ export function deckFromPlan(plan, { cols, rows, layout = 'decks', seed, fill = 
     map = grown.map;
   }
 
-  // What was marked.
-  const markers = {};
-  const hazards = {};
+  // What was marked, beside what the deck already had.
+  const markers = base ? { ...base.markers } : {};
+  const hazards = base ? { ...base.hazards } : {};
   let start = null;
   const hazardIds = HAZARD_TYPES.map((x) => x.id);
   const markerIds = MARKER_TYPES.map((x) => x.id);
@@ -256,7 +288,7 @@ export function deckFromPlan(plan, { cols, rows, layout = 'decks', seed, fill = 
     else unplaced.push(`A ${f.type} drawn away from any floor was left out.`);
   }
   // Partitions, as thin walls: an edge kept by the square west or north of it.
-  const walls = {};
+  const walls = base ? { ...base.walls } : {};
   for (const e of plan.walls || []) {
     const [x, y, side] = e.split(',');
     const nx = Number(x) + (side === 'E' ? 1 : 0), ny = Number(y) + (side === 'S' ? 1 : 0);
@@ -267,7 +299,7 @@ export function deckFromPlan(plan, { cols, rows, layout = 'decks', seed, fill = 
   const deckDoors = { ...map.doors };
   for (const k of plan.doors || []) if (map.floor[k] && !deckDoors[k]) deckDoors[k] = { kind: doorKind, state: cavern ? 'open' : 'closed' };
   return {
-    floor: map.floor, doors: deckDoors, markers, hazards, start, walls,
+    floor: map.floor, doors: deckDoors, markers, hazards, start: start || (base ? base.start : null), walls,
     rooms: Object.keys(roomCells).length, unplaced, seed: s, cols: w, rows: h
   };
 }

@@ -3517,7 +3517,11 @@ export default function RogueTraderBuilder({ me, cloud }) {
   const [mapPsyMode, setMapPsyMode] = useState('unfettered');
   const [mapLight, setMapLight] = useState('dark');
   const [mapLightScope, setMapLightScope] = useState('room');
+  // Every other option of the tool in hand (the pen, the cover, the marker…),
+  // in one bag, so the two copies of the map have the same thing in hand.
+  const [mapOpts, setMapOpts] = useState({});
   const sharedMapTools = useMemo(() => ({
+    opts: mapOpts, setOpt: (k, v) => setMapOpts((o) => (o[k] === v ? o : { ...o, [k]: v })),
     tab: mapTab, setTab: setMapTab, mode: mapMode, setMode: setMapMode,
     weaponKey: mapWeapon, setWeaponKey: setMapWeapon,
     showLos: mapLos, setShowLos: setMapLos,
@@ -3527,7 +3531,7 @@ export default function RogueTraderBuilder({ me, cloud }) {
     psyMode: mapPsyMode, setPsyMode: setMapPsyMode,
     lightType: mapLight, setLightType: setMapLight,
     lightScope: mapLightScope, setLightScope: setMapLightScope
-  }), [mapTab, mapMode, mapWeapon, mapLos, mapRings, mapCone, mapPsyRating, mapPsyMode, mapLight, mapLightScope]);
+  }), [mapOpts, mapTab, mapMode, mapWeapon, mapLos, mapRings, mapCone, mapPsyRating, mapPsyMode, mapLight, mapLightScope]);
   const [mapErr, setMapErr] = useState('');
   // The void chart's window, owned here for the same reason. voidShot is a
   // shot lined up on the chart waiting to be read by the gunnery panel: it

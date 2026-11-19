@@ -912,6 +912,20 @@ const BAND_COLOUR = {
   extreme: 'rgba(231,76,60,0.7)'
 };
 
+/* A TOOL'S OPTION (the pen in hand, the cover, the marker, the zone being
+   painted), held by the owner when there are two copies of the map (see
+   `shared`), as the tool itself is. Picked on the dashboard's controls, it is
+   the one the projected map draws with; held by each copy, a Passage pen
+   chosen on the controls left the projector drawing rooms. Without an owner,
+   this copy's own. */
+function useToolOption(shared, key, initial) {
+  const [own, setOwn] = useState(initial);
+  if (!shared || !shared.setOpt) return [own, setOwn];
+  const opts = shared.opts || {};
+  const value = Object.prototype.hasOwnProperty.call(opts, key) ? opts[key] : initial;
+  return [value, (next) => shared.setOpt(key, typeof next === 'function' ? next(value) : next)];
+}
+
 // One empty set for every map with none, so its drawing is not redone each render.
 const NO_HANDOUTS = {};
 
@@ -978,14 +992,14 @@ export default function BattleMap({
   };
   // The tool last used on each tab, so going back to one finds it as it was.
   const lastToolRef = useRef({ build: 'stamp', play: 'fog' });
-  const [tileId, setTileId] = useState('corridor_1x5');
-  const [rotation, setRotation] = useState(0);
-  const [markerType, setMarkerType] = useState('objective');
-  const [brush, setBrush] = useState(1);
+  const [tileId, setTileId] = useToolOption(shared, 'tileId', 'corridor_1x5');
+  const [rotation, setRotation] = useToolOption(shared, 'rotation', 0);
+  const [markerType, setMarkerType] = useToolOption(shared, 'markerType', 'objective');
+  const [brush, setBrush] = useToolOption(shared, 'brush', 1);
   // How big a cloud the right-click menu lays: smoke is an area, and one square
   // of it is no smoke at all. Apart from the brush so changing one is not
   // changing the other.
-  const [cloud, setCloud] = useState(3);
+  const [cloud, setCloud] = useToolOption(shared, 'cloud', 3);
   /* A VIEW control, deliberately not stored on the map. px/square is the
      projector's calibration and must not move; zoom scales what is already
      drawn so the GM can read a corner or take in the whole deck. On the
@@ -1004,8 +1018,8 @@ export default function BattleMap({
   const [deckName, setDeckName] = useState('');
   const [deckNote, setDeckNote] = useState('');
   const [deckMsg, setDeckMsg] = useState('');
-  const [doorKind, setDoorKind] = useState('bulkhead');
-  const [coverType, setCoverType] = useState('crates');
+  const [doorKind, setDoorKind] = useToolOption(shared, 'doorKind', 'bulkhead');
+  const [coverType, setCoverType] = useToolOption(shared, 'coverType', 'crates');
   // A wall is drawn from the Cover tool as well as its own: structure, on the
   // grid lines, where cover stands on squares.
   const wallInHand = mode === 'wall' || (mode === 'cover' && coverType === 'wall');
@@ -1015,8 +1029,8 @@ export default function BattleMap({
      them does not look stamped — so the control only appears for that one,
      but the number is stored for any cover, because turning the whole deck
      has to turn whatever is on it. */
-  const [coverTurn, setCoverTurn] = useState(0);
-  const [hazardType, setHazardType] = useState('fire');
+  const [coverTurn, setCoverTurn] = useToolOption(shared, 'coverTurn', 0);
+  const [hazardType, setHazardType] = useToolOption(shared, 'hazardType', 'fire');
   // The Light tool: which light, and whether a click lights the room or the
   // brush paints squares. A Play tool, so shared with the control panel the
   // way the weapon is: picked there, it is what a click on the map lays.
@@ -1027,12 +1041,12 @@ export default function BattleMap({
   const lightScope = shared && shared.lightScope ? shared.lightScope : lightScopeOwn;
   const setLightScope = shared && shared.setLightScope ? shared.setLightScope : setLightScopeOwn;
   // Which way the next sentry turret is set facing, in eighths of a turn.
-  const [turretFacing, setTurretFacing] = useState(0);
-  const [obscureType, setObscureType] = useState('medium');
-  const [noiseKind, setNoiseKind] = useState('shot');
-  const [contactEnc, setContactEnc] = useState('');
-  const [contactHostile, setContactHostile] = useState('');
-  const [auspexM, setAuspexM] = useState(AUSPEX_RANGE_M);
+  const [turretFacing, setTurretFacing] = useToolOption(shared, 'turretFacing', 0);
+  const [obscureType, setObscureType] = useToolOption(shared, 'obscureType', 'medium');
+  const [noiseKind, setNoiseKind] = useToolOption(shared, 'noiseKind', 'shot');
+  const [contactEnc, setContactEnc] = useToolOption(shared, 'contactEnc', '');
+  const [contactHostile, setContactHostile] = useToolOption(shared, 'contactHostile', '');
+  const [auspexM, setAuspexM] = useToolOption(shared, 'auspexM', AUSPEX_RANGE_M);
   const [genOpen, setGenOpen] = useState(false);
   const [genDescribe, setGenDescribe] = useState('');
   const [genCover, setGenCover] = useState('');
@@ -1106,7 +1120,7 @@ export default function BattleMap({
   const [growRows, setGrowRows] = useState('');
   // The terrain the ground brush lays down. Defaults to the deck's own,
   // which is the "lift it off again" option.
-  const [paintGround, setPaintGround] = useState(m.theme);
+  const [paintGround, setPaintGround] = useToolOption(shared, 'paintGround', m.theme);
 
   // The Pan tool. While it is on a plain drag moves the view, the way holding
   // Space does for as long as Space is down.
@@ -1231,10 +1245,10 @@ export default function BattleMap({
   // whole length, decided by the first edge it touched.
   const wallStrokeRef = useRef(null);
   // The trigger zone being painted, and whether this stroke adds or lifts.
-  const [trigId, setTrigId] = useState(null);
+  const [trigId, setTrigId] = useToolOption(shared, 'trigId', null);
   const trigStrokeRef = useRef(null);
   // The named area in hand (areas.js), and which way a stroke is painting.
-  const [areaId, setAreaId] = useState(null);
+  const [areaId, setAreaId] = useToolOption(shared, 'areaId', null);
   const areaStrokeRef = useRef(null);
   const [areaNote, setAreaNote] = useState('');
   /* THE SKETCH (sketchplan.js): the pen in hand, the stroke being drawn (in
@@ -1242,11 +1256,11 @@ export default function BattleMap({
      stroke does not write the deck at every point), and what was said about
      the last Generate. */
   const [handoutUp, setHandoutUp] = useState(null);
-  const [sketchPen, setSketchPen] = useState('room');
-  const [sketchMark, setSketchMark] = useState('start');
-  const [sketchHazard, setSketchHazard] = useState('fire');
-  const [sketchFixture, setSketchFixture] = useState('cogitator');
-  const [sketchPassage, setSketchPassage] = useState('door');
+  const [sketchPen, setSketchPen] = useToolOption(shared, 'sketchPen', 'room');
+  const [sketchMark, setSketchMark] = useToolOption(shared, 'sketchMark', 'start');
+  const [sketchHazard, setSketchHazard] = useToolOption(shared, 'sketchHazard', 'fire');
+  const [sketchFixture, setSketchFixture] = useToolOption(shared, 'sketchFixture', 'cogitator');
+  const [sketchPassage, setSketchPassage] = useToolOption(shared, 'sketchPassage', 'door');
   const [sketchMsg, setSketchMsg] = useState('');
   const strokeRef = useRef(null);
   const [strokeTick, setStrokeTick] = useState(0);
@@ -1254,16 +1268,16 @@ export default function BattleMap({
      have read into strokes. Only while the tool is in hand, and never kept
      with the deck; what is read from it is. `place` is where it lies on the
      grid: its corner in squares, and how many squares across. */
-  const [sketchPic, setSketchPic] = useState(null);
+  const [sketchPic, setSketchPic] = useToolOption(shared, 'sketchPic', null);
   const [sketchPicSource, setSketchPicSource] = useState('sketch');
   const [sketchPicNote, setSketchPicNote] = useState('');
   const [sketchPicBusy, setSketchPicBusy] = useState(false);
   const sketchFileRef = useRef(null);
   const sketch = m.sketch || { strokes: [], plan: null, layout: 'decks', fill: false, seed: '', notes: [], example: null };
   // What the strokes say, read again whenever they change (sketchread.js).
-  const sketchPlan = useMemo(() => sketch.plan || planFromStrokes(sketch.strokes, { cols: m.cols, rows: m.rows }),
+  const sketchPlan = useMemo(() => sketch.plan || planFromStrokes(sketch.strokes, { cols: m.cols, rows: m.rows, floor: m.floor }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [m.sketch, m.cols, m.rows]);
+    [m.sketch, m.cols, m.rows, m.floor]);
   const sprungRef = useRef(null);
   useEffect(() => {
     if (sprung && sprung.length && sprungRef.current) reveal(sprungRef.current, { from: 0.98 });
@@ -4393,6 +4407,28 @@ export default function BattleMap({
       + (d.unplaced.length ? ` ${d.unplaced.join(' ')}` : ''));
   };
 
+  /* The sketch ADDED to the deck as it is (plandeck.js's `onto`): everything
+     on it stays, from its floor and doors to the fog already lifted and where
+     the party stands, and what was sketched is built round it, joined to it
+     where a passage was drawn onto it. Nothing is lost, so nothing is asked;
+     Undo takes it back. */
+  const addFromSketch = () => {
+    if (!sketchPlan.rooms.length && !sketchPlan.links.length && !(sketchPlan.walls || []).length) {
+      setSketchMsg('Sketch something to add first: a room, a passage onto the deck, or a wall.');
+      return;
+    }
+    const seed = (sketch.seed || '').trim() || newSeed();
+    const d = deckFromPlan(sketchPlan, { cols: m.cols, rows: m.rows, layout: sketch.layout, seed, fill: sketch.fill, onto: m });
+    patch({
+      floor: d.floor, doors: d.doors, markers: d.markers, hazards: d.hazards, start: d.start, walls: d.walls,
+      sketch: { ...sketch, seed }
+    });
+    const nl = sketchPlan.links.length;
+    setSketchMsg(`Added ${d.rooms} room${d.rooms === 1 ? '' : 's'} and ${nl} passage${nl === 1 ? '' : 's'} to the deck (seed ${seed}); `
+      + 'everything already on it is kept. Clear the sketch to draw what comes next.'
+      + (d.unplaced.length ? ` ${d.unplaced.join(' ')}` : ''));
+  };
+
   /* A picture under the sketch: laid to fill the grid, to trace for nothing,
      or read (one of the day's images) into strokes that take the place of
      what is drawn, laid where the picture lies. Moving the picture moves the
@@ -5515,7 +5551,8 @@ export default function BattleMap({
             Show the map what you mean. Draw each room as a loop with the Room pen (a loop that fills its corners is a
             compartment, a rounder one a chamber), each passage as a line from one room to another, a wall across a room
             to split it, and mark what matters. Generate from sketch builds the deck: rooms where you drew them, corridors along your lines, doors
-            where they meet. The sketch stays with the deck so it can be made again, and is left behind when the deck is
+            where they meet. Add to the deck builds them into the deck as it is instead, keeping everything on it, and joins a passage
+            drawn onto it. The sketch stays with the deck so it can be made again, and is left behind when the deck is
             published for play.
           </p>
           <div className="rt-bm-bar" role="group" aria-label="Pen">
@@ -5568,7 +5605,10 @@ export default function BattleMap({
             </label>
           </div>
           <div className="rt-bm-bar">
-            <button type="button" className="rt-btn" disabled={!sketchPlan.rooms.length} onClick={generateFromSketch}>Generate from sketch</button>
+            <button type="button" className="rt-btn" disabled={!sketchPlan.rooms.length} onClick={generateFromSketch}
+              title="Build the deck from the sketch, in place of what is drawn here">Generate from sketch</button>
+            <button type="button" className="rt-btn" disabled={!Object.keys(m.floor).length || (!sketchPlan.rooms.length && !sketchPlan.links.length && !(sketchPlan.walls || []).length)}
+              onClick={addFromSketch} title="Build what is sketched into the deck as it is, keeping everything on it">Add to the deck</button>
             <button type="button" className="rt-btn ghost" disabled={!sketch.strokes.length && !sketch.example}
               onClick={() => setSketch({ ...sketch, seed: newSeed() })}>New seed</button>
             <button type="button" className="rt-btn ghost" disabled={!sketch.strokes.length && !sketch.plan}

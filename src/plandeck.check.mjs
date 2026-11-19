@@ -116,4 +116,50 @@ for (const layout of ['decks', 'caverns']) {
   assert.ok(!flood(t.floor, t.doors, key(3, 3)).has(key(10, 3)), 'two rooms drawn touching are still two rooms');
 }
 
+/* ---- a sketch added onto a deck already drawn ---- */
+{
+  const { planFromStrokes } = await import('./sketchread.js');
+  const { readMap: rm, EMPTY_MAP: EM, regionAt: ra } = await import('./battlemap.js');
+  // The deck as it is: a room at x 2-6, y 2-5, with a crate, a marker, a door state of its own and fog lifted.
+  const floor = {};
+  for (let x = 2; x <= 6; x++) for (let y = 2; y <= 5; y++) floor[`${x},${y}`] = true;
+  floor['7,3'] = true;
+  const deck = rm({ ...EM, cols: 30, rows: 14, floor, doors: { '7,3': { kind: 'hatch', state: 'open' } },
+    cover: { '3,3': 'crates' }, markers: { '5,4': { type: 'shrine' } }, explored: { '3,3': true }, start: { x: 3, y: 3 } });
+  const loop = (x, y, w, h) => [[x, y], [x + w, y], [x + w, y + h], [x, y + h], [x, y + 0.2]];
+  // A new room to the east, and a passage drawn from it onto the old room.
+  const plan = planFromStrokes([
+    { id: 'n', pen: 'room', pts: loop(14, 2, 5, 4) },
+    { id: 'p', pen: 'passage', pts: [[14.5, 3.5], [10, 3.5], [6.5, 3.5]] }
+  ], { cols: 30, rows: 14, floor: deck.floor });
+  assert.ok(plan.unclear.some((u) => /runs onto the deck: Add to the deck joins it/.test(u)), 'the reader says the passage runs onto the deck: ' + plan.unclear.join(' / '));
+  const d = deckFromPlan(plan, { cols: 30, rows: 14, seed: 'ADD1', onto: deck });
+  for (const k of Object.keys(floor)) assert.ok(d.floor[k], `the old floor is kept: ${k}`);
+  assert.deepEqual(d.doors['7,3'], { kind: 'hatch', state: 'open' }, 'and its door, as it was');
+  assert.equal(d.markers['5,4'].type, 'shrine', 'and its markers');
+  assert.deepEqual(d.start, { x: 3, y: 3 }, 'and its start');
+  assert.ok(d.floor['15,3'] && d.rooms === 1, 'the new room is built');
+  const m = rm({ ...EM, cols: 30, rows: 14, floor: d.floor, doors: d.doors });
+  const old = ra(m, { x: 3, y: 3 }).map((c) => `${c.x},${c.y}`);
+  assert.ok(!old.includes('15,3'), 'with a door between it and the old room, for the fog');
+  // Walked through the doors, the two are joined.
+  const seen = new Set(['3,3']); const q = ['3,3'];
+  while (q.length) { const [x, y] = q.shift().split(',').map(Number); for (const [dx, dy] of [[1,0],[-1,0],[0,1],[0,-1]]) { const k = `${x+dx},${y+dy}`; if (d.floor[k] && !seen.has(k)) { seen.add(k); q.push(k); } } }
+  assert.ok(seen.has('15,3'), 'and the passage drawn onto the old room joins it');
+  // Without a deck under it, the same passage is a dead end, said so.
+  const bare = planFromStrokes([{ id: 'n', pen: 'room', pts: loop(14, 2, 5, 4) }, { id: 'p', pen: 'passage', pts: [[14.5, 3.5], [6.5, 3.5]] }], { cols: 30, rows: 14 });
+  assert.ok(bare.unclear.some((u) => /ends in no room: a dead end/.test(u)));
+  // A corridor drawn between two parts of the deck joins them.
+  const two = { ...floor }; for (let x = 20; x <= 24; x++) for (let y = 2; y <= 5; y++) two[`${x},${y}`] = true;
+  const deck2 = rm({ ...EM, cols: 30, rows: 14, floor: two });
+  const link = planFromStrokes([{ id: 'p', pen: 'passage', pts: [[6.5, 4.5], [20.5, 4.5]] }], { cols: 30, rows: 14, floor: deck2.floor });
+  const joined = deckFromPlan(link, { cols: 30, rows: 14, seed: 'ADD2', onto: deck2 });
+  const r = rm({ ...EM, cols: 30, rows: 14, floor: joined.floor, doors: joined.doors });
+  const walk = new Set(['3,3']); const q2 = ['3,3'];
+  while (q2.length) { const [x, y] = q2.shift().split(',').map(Number); for (const [dx, dy] of [[1,0],[-1,0],[0,1],[0,-1]]) { const k = `${x+dx},${y+dy}`; if (joined.floor[k] && !walk.has(k)) { walk.add(k); q2.push(k); } } }
+  assert.ok(walk.has('22,3'), 'a corridor between two parts of the deck joins them');
+  assert.ok(Object.keys(joined.doors).length >= 2, 'with a door at each mouth');
+  assert.ok(!ra(r, { x: 3, y: 3 }).some((c) => c.x === 22), 'and each stays its own room for the fog');
+}
+
 console.log('plandeck.js and caverns.js OK');

@@ -8,7 +8,7 @@
    THE SKETCH is what the GM drew, kept on the deck beside its seed so the deck
    can always be made again:
 
-     { strokes, layout, fill, seed, notes, example }
+     { strokes, layout, fill, seed, ground, notes, example }
 
    A stroke is { id, pen, mark, detail, pts }: the pen it was drawn with
    (room, passage or mark), for a mark which one (start, objective, lock,
@@ -151,6 +151,8 @@ export function readSketch(v) {
     layout: word(v.layout, LAYOUTS) || 'decks',
     fill: v.fill === true,
     seed: typeof v.seed === 'string' ? v.seed.slice(0, 40) : '',
+    // The ground the sketched rooms are drawn with; '' for the deck's own.
+    ground: typeof v.ground === 'string' && /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(v.ground) ? v.ground : '',
     notes: strokes.length ? (Array.isArray(v.notes) ? v.notes : []).map((nt) => text(nt, 200)).filter(Boolean).slice(0, 30) : [],
     example
   };

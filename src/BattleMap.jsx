@@ -926,6 +926,9 @@ function useToolOption(shared, key, initial) {
   return [value, (next) => shared.setOpt(key, typeof next === 'function' ? next(value) : next)];
 }
 
+// The tools that open a panel of their own, and so are put down like the flag.
+const PANEL_TOOLS = ['sketch', 'trigger', 'area'];
+
 // One empty set for every map with none, so its drawing is not redone each render.
 const NO_HANDOUTS = {};
 
@@ -977,10 +980,26 @@ export default function BattleMap({
   modeRef.current = mode;
   // What the flag interrupted, so one click on a room gives it straight back.
   const beforeStartRef = useRef(null);
+  /* The tools that open a panel of their own (the sketch, trigger zones,
+     named areas) are put down as the flag is: pressed again, or closed from
+     their panel, they hand back what was in hand before, or the tab's own
+     first tool. Left in hand, their panel could not be got rid of. */
+  const beforePanelRef = useRef(null);
+  const putToolDown = () => {
+    const back = beforePanelRef.current;
+    beforePanelRef.current = null;
+    setMode(back && !PANEL_TOOLS.includes(back) ? back : (tab === 'play' ? 'fog' : 'stamp'));
+  };
   /* Picking a tool. The flag is the one that TOGGLES: pressing it again puts
      back what was in hand rather than leaving the GM holding a tool that eats
      their next click on the map. Every other tool is simply taken up. */
   const pickTool = (id) => {
+    if (PANEL_TOOLS.includes(id)) {
+      if (mode === id) { putToolDown(); return; }
+      if (!PANEL_TOOLS.includes(mode) && mode !== 'start') beforePanelRef.current = mode;
+      setMode(id);
+      return;
+    }
     if (id !== 'start') { beforeStartRef.current = null; setMode(id); return; }
     if (mode === 'start') {
       setMode(beforeStartRef.current || 'fog');
@@ -1273,7 +1292,7 @@ export default function BattleMap({
   const [sketchPicNote, setSketchPicNote] = useState('');
   const [sketchPicBusy, setSketchPicBusy] = useState(false);
   const sketchFileRef = useRef(null);
-  const sketch = m.sketch || { strokes: [], plan: null, layout: 'decks', fill: false, seed: '', notes: [], example: null };
+  const sketch = m.sketch || { strokes: [], plan: null, layout: 'decks', fill: false, seed: '', notes: [], example: null, ground: '' };
   // What the strokes say, read again whenever they change (sketchread.js).
   const sketchPlan = useMemo(() => sketch.plan || planFromStrokes(sketch.strokes, { cols: m.cols, rows: m.rows, floor: m.floor }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -4398,9 +4417,12 @@ export default function BattleMap({
     })) return;
     const seed = (sketch.seed || '').trim() || newSeed();
     const d = deckFromPlan(sketchPlan, { cols: m.cols, rows: m.rows, layout: sketch.layout, seed, fill: sketch.fill });
+    // Another ground chosen for the sketch is the new deck's ground.
+    const grounded = sketch.ground && sketch.ground !== m.theme ? { theme: sketch.ground, customTexture: null, ground: {} } : {};
     patch({
       floor: d.floor, doors: d.doors, markers: d.markers, hazards: d.hazards, start: d.start,
       cover: {}, contacts: {}, explored: {}, viewpoint: null, walls: d.walls,
+      ...grounded,
       sketch: { ...sketch, seed }
     });
     setSketchMsg(`Built ${d.rooms} room${d.rooms === 1 ? '' : 's'} from the sketch (seed ${seed}).`
@@ -4419,8 +4441,12 @@ export default function BattleMap({
     }
     const seed = (sketch.seed || '').trim() || newSeed();
     const d = deckFromPlan(sketchPlan, { cols: m.cols, rows: m.rows, layout: sketch.layout, seed, fill: sketch.fill, onto: m });
+    // The new squares drawn with the ground chosen for the sketch; the deck's
+    // own squares keep theirs.
+    const ground = { ...m.ground };
+    if (sketch.ground && sketch.ground !== m.theme) for (const k of Object.keys(d.floor)) if (!m.floor[k]) ground[k] = sketch.ground;
     patch({
-      floor: d.floor, doors: d.doors, markers: d.markers, hazards: d.hazards, start: d.start, walls: d.walls,
+      floor: d.floor, doors: d.doors, markers: d.markers, hazards: d.hazards, start: d.start, walls: d.walls, ground,
       sketch: { ...sketch, seed }
     });
     const nl = sketchPlan.links.length;
@@ -5483,7 +5509,8 @@ export default function BattleMap({
         );
         return (
           <div className="rt-bm-gen">
-            <div className="rt-sechead"><h4>Trigger zones</h4></div>
+            <div className="rt-sechead"><h4>Trigger zones</h4>
+              <button type="button" className="rt-btn ghost" onClick={putToolDown}>Close</button></div>
             <p className="rt-bm-hint">
               {tab === 'build'
                 ? 'Squares that do something when the party gets there. Pick a trigger and paint its squares; a stroke that starts on one of its squares lifts them. With none picked, the first square painted starts a new one.'
@@ -5546,7 +5573,8 @@ export default function BattleMap({
 
       {mode === 'sketch' && (
         <div className="rt-bm-gen">
-          <div className="rt-sechead"><h4>Sketch</h4></div>
+          <div className="rt-sechead"><h4>Sketch</h4>
+            <button type="button" className="rt-btn ghost" onClick={putToolDown}>Close</button></div>
           <p className="rt-bm-hint">
             Show the map what you mean. Draw each room as a loop with the Room pen (a loop that fills its corners is a
             compartment, a rounder one a chamber), each passage as a line from one room to another, a wall across a room
@@ -5594,6 +5622,22 @@ export default function BattleMap({
               <select value={sketch.layout} aria-label="Layout" onChange={(e) => setSketch({ ...sketch, layout: e.target.value })}
                 disabled={!sketch.strokes.length && !sketch.plan}>
                 {LAYOUTS.map((ly) => <option key={ly.id} value={ly.id} title={ly.note}>{ly.name}</option>)}
+              </select>
+            </label>
+            {/* What the sketched rooms are drawn with: any ground, as the
+                deck's own picker offers them. */}
+            <label className="rt-bm-num"><span>Ground</span>
+              <select value={sketch.ground || ''} aria-label="Ground for the sketch" onChange={(e) => setSketch({ ...sketch, ground: e.target.value })}
+                disabled={!sketch.strokes.length && !sketch.plan}>
+                <option value="">{`The deck${'\u2019'}s ground (${theme.name})`}</option>
+                <optgroup label="Built in">
+                  {MAP_THEMES.filter((t) => t.id !== m.theme).map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
+                </optgroup>
+                {customThemes.length > 0 && (
+                  <optgroup label="My grounds">
+                    {customThemes.filter((t) => t.id !== m.theme).map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
+                  </optgroup>
+                )}
               </select>
             </label>
             <label className="rt-bm-num"><input type="checkbox" checked={sketch.fill} disabled={!sketch.strokes.length && !sketch.plan}
@@ -5718,7 +5762,8 @@ export default function BattleMap({
         const linked = cur && cur.deck ? deckList.find((d) => d.id === cur.deck) : null;
         return (
           <div className="rt-bm-gen">
-            <div className="rt-sechead"><h4>Named areas</h4></div>
+            <div className="rt-sechead"><h4>Named areas</h4>
+              <button type="button" className="rt-btn ghost" onClick={putToolDown}>Close</button></div>
             <p className="rt-bm-hint">
               {tab === 'build'
                 ? 'Name the parts of the deck: lay a picture under it (a station\u2019s plan, a photograph of the model, a map from another program) and paint over each part. Click or drag to paint squares into the area in hand; a stroke that starts on one of its squares lifts them. With none in hand, the first square starts a new one. An area can open a deck of its own.'

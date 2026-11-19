@@ -36,6 +36,9 @@ const oval = (cx, cy, rx, ry) => Array.from({ length: 36 }, (_, i) => [cx + rx *
   assert.equal(sk.layout, 'decks');
   assert.equal(sk.fill, false);
   assert.equal(sk.plan, null, 'a sketch of strokes keeps no plan: it is read again from them');
+  assert.equal(sk.ground, '', 'no ground chosen is the deck\'s own');
+  assert.equal(readSketch({ strokes: [{ pen: 'room', pts: rect(1, 1, 4, 4) }], ground: 'cogitator_vaults' }).ground, 'cogitator_vaults', 'a ground chosen is kept');
+  assert.equal(readSketch({ strokes: [{ pen: 'room', pts: rect(1, 1, 4, 4) }], ground: '../x' }).ground, '', 'and junk is not');
   const fromPhoto = readSketch({ strokes: [], plan: { rooms: [{ id: 'bridge', box: [2, 2, 5, 4] }] } });
   assert.equal(fromPhoto.plan.rooms[0].id, 'bridge', 'a plan with no strokes (a photograph read) is kept');
   const p = readPlan({ rooms: [{ id: 'a', box: [1, 1, 3, 3] }, { id: 'a', box: [1, 1, 3, 3] }, { id: 'b', shape: 'blob', box: [5, 5, 3, 3], cells: [] }, { id: 'bad id!', box: [1, 1, 2, 2] }],

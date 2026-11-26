@@ -5,7 +5,7 @@ as a web app: the origin path and sheet, a roster that follows an account betwee
 devices, a shared bridge for a table, and the GM's dashboard (hostiles, boarding
 actions, void combat, battle and void maps, endeavours, the session log).
 
-Production: https://roguetrader-builder.vercel.app, deployed by pushing `main`.
+Production: https://rogue.mythwired.com (also https://roguetrader-builder.vercel.app), deployed by pushing `main`.
 
 ## Run it
 

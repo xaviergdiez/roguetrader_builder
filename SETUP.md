@@ -76,6 +76,9 @@ Google account alone, so unprefixed all three apps would share one user record.
 3. **Credentials → Create credentials → OAuth client ID → Web application**,
    with these authorized redirect URIs:
    - `https://<your-project>.vercel.app/api/auth/callback`
+   - `https://rogue.mythwired.com/api/auth/callback` — the custom domain. Sign-in
+     builds its callback from the request host, so every domain the app is served
+     on needs its own entry here.
    - `http://localhost:3000/api/auth/callback` — for `vercel dev`
 4. Set these in Vercel → Settings → Environment Variables:
 

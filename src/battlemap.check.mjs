@@ -21,7 +21,8 @@ import {
   TILE_CATALOG, tileById, TILE_CATEGORIES, stampCells, paintCells, isFloor,
   cellKey, parseKey, wallMask, cornerPillar, WALL_EAST as THIN_EAST, wallBetween, floorBounds, lineBlocked,
   WALL_N, WALL_E, WALL_S, WALL_W,
-  DOOR_STATES, nextDoorState, doorBlocks, MARKER_TYPES, markerTypeById,
+  DOOR_STATES, nextDoorState, doorBlocks, doorPassable, doorSeals, doorHidden, doorPlacement, blockedText,
+  MARKER_TYPES, markerTypeById,
   setStartRoom, startPlay, playDoor, rotateMap, roomsOf, doorsOf, roomFog,
   TARGET_BONUS, TARGET_BONUS_CAP, targetBonusAt, packMap,
   wearCover, detonateTank, turretAt, turretCells, setTurret, setDeckTurrets, TURRET_WEAPON,
@@ -477,6 +478,66 @@ import { GEAR } from './gear.js';
   assert.equal(stop.reason, 'door');
   assert.equal(stop.kind, 'hatch', 'the blockage says which kind it was');
   assert.equal(stop.state, 'closed');
+}
+
+/* ---- viewports and secret doors ---- */
+
+{
+  const win = { kind: 'window', state: 'open' };
+  assert.equal(doorBlocks(win.state), false, 'a viewport with its shutters up is seen through');
+  assert.equal(doorPassable(win), false, 'and never walked through');
+  assert.equal(doorSeals(win), true, 'and holds air and a blast either way');
+  assert.equal(doorPassable({ kind: 'bulkhead', state: 'open' }), true);
+  assert.equal(doorSeals({ kind: 'bulkhead', state: 'open' }), false);
+  assert.equal(doorSeals({ kind: 'hatch', state: 'jammed' }), true);
+
+  // A corridor with a viewport across it: a gaze goes through with the
+  // shutters up and stops at them down.
+  const cells = [];
+  for (let x = 0; x < 10; x++) cells.push({ x, y: 2 });
+  const lane = (door) => readMap({ cols: 12, rows: 6, floor: paintCells({}, cells), doors: { '5,2': door } });
+  assert.equal(lineBlocked(lane(win), { x: 0, y: 2 }, { x: 9, y: 2 }), null, 'a shot crosses an open viewport');
+  const shut = lineBlocked(lane({ kind: 'window', state: 'closed' }), { x: 0, y: 2 }, { x: 9, y: 2 });
+  assert.equal(shut.reason, 'door');
+  assert.equal(blockedText(shut), 'a shuttered viewport');
+
+  // A tank going up beside an open viewport does not burn the far side.
+  const blast = detonateTank(readMap({ cols: 12, rows: 6, floor: paintCells({}, cells),
+    doors: { '5,2': win }, cover: { '4,2': 'tank' } }), { x: 4, y: 2 });
+  assert.ok(!blast.burnt.some((c) => c.x >= 5), 'armourglass takes the blast');
+
+  // THE SECRET DOOR. Unfound, it is a wall to the ruler as well as the map.
+  assert.deepEqual(readDoor({ kind: 'secret', state: 'closed' }), { kind: 'secret', state: 'closed' });
+  assert.equal(readDoor({ kind: 'secret', state: 'closed', found: true }).found, true);
+  assert.equal(readDoor({ kind: 'secret', state: 'open' }).found, true, 'an open secret door has been found');
+  assert.equal(readDoor({ kind: 'hatch', state: 'closed', found: true }).found, undefined, 'only a secret door is found');
+  const hidden = lane({ kind: 'secret', state: 'closed' });
+  assert.equal(doorHidden(hidden.doors['5,2']), true);
+  assert.equal(blockedText(lineBlocked(hidden, { x: 0, y: 2 }, { x: 9, y: 2 })), 'a wall',
+    'the ruler does not give a secret door away');
+
+  // The first click finds it and leaves it shut; the next opens it.
+  const found = readMap({ ...hidden, ...playDoor(hidden, { x: 5, y: 2 }) });
+  assert.equal(found.doors['5,2'].found, true);
+  assert.equal(found.doors['5,2'].state, 'closed', 'finding a door is not opening it');
+  const opened = readMap({ ...found, ...playDoor(found, { x: 5, y: 2 }) });
+  assert.equal(opened.doors['5,2'].state, 'open');
+  // Opening it by name finds it on the way.
+  const named = readMap({ ...hidden, ...playDoor(hidden, { x: 5, y: 2 }, 'open') });
+  assert.equal(named.doors['5,2'].state, 'open');
+  assert.equal(named.doors['5,2'].found, true);
+
+  // HOW A DOOR SITS. Across a corridor running east to west, its passage
+  // runs east to west; across one running north to south, north to south.
+  assert.deepEqual(doorPlacement(lane(win), 5, 2), { edge: null, axis: 'ew' });
+  const down = [];
+  for (let y = 0; y < 6; y++) down.push({ x: 3, y });
+  const col = readMap({ cols: 8, rows: 8, floor: paintCells({}, down), doors: { '3,3': { kind: 'bulkhead', state: 'closed' } } });
+  assert.deepEqual(doorPlacement(col, 3, 3), { edge: null, axis: 'ns' });
+  // A door from another program that names its side stands on that side.
+  const edged = readMap({ ...col, doors: { '3,3': { kind: 'bulkhead', state: 'closed', edge: 'e' } } });
+  assert.deepEqual(doorPlacement(edged, 3, 3), { edge: 'e', axis: 'ew' });
+  assert.equal(doorPlacement(col, 0, 0), null, 'no door, no placement');
 }
 
 /* ---- cover ---- */

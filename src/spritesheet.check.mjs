@@ -57,7 +57,7 @@ ok(new Set(Object.values(SHEET_FOR_THEME)).size === MAP_THEMES.length,
    The point of this block is that the two vocabularies cannot drift apart
    silently. Add a cover type and this says which picture it has not got. */
 // A cave's narrow passage has no leaf to picture: it is drawn as a threshold.
-const DRAWN_DOORS = new Set(['passage']);
+const DRAWN_DOORS = new Set(['passage', 'window', 'secret']);
 for (const k of DOOR_KINDS) {
   for (const st of DOOR_STATES) {
     const role = spriteRole('door', k.id, st);

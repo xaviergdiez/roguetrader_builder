@@ -165,6 +165,9 @@ export function spriteRole(kind, id, state = null, at = null) {
     if (id === 'hatch') return 'hatch';
     // A cave's neck has no leaf to picture: it is drawn as a threshold.
     if (id === 'passage') return null;
+    // A viewport and a secret door have no picture on any sheet: both are
+    // drawn, the one as glass and shutters, the other as wall until found.
+    if (id === 'window' || id === 'secret') return null;
     return state === 'open' ? 'door_open' : 'door_closed';
   }
   if (kind === 'cover') {

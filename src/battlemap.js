@@ -500,8 +500,26 @@ export const DOOR_KINDS = [
      at any doorway, which is what lets a cave be explored a cavern at a time.
      Shut, it is a rockfall: blocked until it is cleared. */
   { id: 'passage', name: 'Narrow passage', ap: 8,
-    note: 'A cave\u2019s neck. Nothing to shut, but the fog stops at it; shut, it is a rockfall to dig through.' }
+    note: 'A cave\u2019s neck. Nothing to shut, but the fog stops at it; shut, it is a rockfall to dig through.' },
+  /* A viewport is a door nobody walks through. Its shutters are its state:
+     up (open), the room beyond is seen and lit by the fog as any open door's
+     is, and a shot or a gaze goes through; down, it is a wall. Up or down it
+     holds air and a blast, because it is armourglass, not a gap. */
+  { id: 'window', name: 'Viewport', ap: 10, passable: false,
+    note: 'Armourglass. Shutters up, seen through but never walked through; shutters down, a wall.' },
+  /* A secret door is a wall to the table until somebody finds it. The first
+     click in play finds it; from then on it opens and shuts like any door. */
+  { id: 'secret', name: 'Secret door', ap: 8, hidden: true,
+    note: 'A wall on the players\u2019 screen until it is found. Found, it opens like any door.' }
 ];
+/* What a door lets through, by kind as well as state. Sight goes through any
+   open door, a viewport's included (doorBlocks). These are the rest. */
+// Can somebody walk through it, here and now?
+export const doorPassable = (d) => Boolean(d) && d.state === 'open' && d.kind !== 'window';
+// Does it hold air and a blast? A shut door does, and a viewport always does.
+export const doorSeals = (d) => Boolean(d) && (doorBlocks(d.state) || d.kind === 'window');
+// Is it still a wall to the players?
+export const doorHidden = (d) => Boolean(d) && d.kind === 'secret' && !d.found;
 export const doorKindById = (id) =>
   DOOR_KINDS.find((d) => d.id === id) || DOOR_KINDS[0];
 
@@ -514,6 +532,8 @@ export function readDoor(v) {
   }
   if (!v || typeof v !== 'object' || !DOOR_STATES.includes(v.state)) return null;
   const d = { kind: doorKindById(v.kind).id, state: v.state };
+  // A secret door that has been opened has been found, whatever it says.
+  if (d.kind === 'secret' && (v.found === true || d.state === 'open')) d.found = true;
   // Which side of its square the leaf is drawn on, for a door that stands in
   // a doorway on a grid line (a map from another program; see uvtt.js). A
   // door without one fills its square, as every door drawn here does.
@@ -1510,7 +1530,7 @@ export function detonateTank(map, pos) {
       const ck = cellKey(c.x, c.y);
       // A shut door takes the blast and stops it; it does not burn.
       const door = m.doors[ck];
-      if (door && doorBlocks(door.state)) continue;
+      if (doorSeals(door)) continue;
       burnt.add(ck);
       if (!FIRE_KEEPS.has(hazards[ck])) hazards[ck] = 'fire';
       const next = coverAt(cover[ck]);
@@ -1782,8 +1802,7 @@ export function ventField(map) {
       const k = cellKey(x, y);
       if (seen.has(k) || !m.floor[k] || wallBetween(m, cur.x, cur.y, dx, dy)) continue;
       // A shut door holds the air behind it.
-      const door = m.doors[k];
-      if (door && doorBlocks(door.state)) continue;
+      if (doorSeals(m.doors[k])) continue;
       seen.set(k, { x, y, dx: -dx || 0, dy: -dy || 0, d: here.d + 1 });
       queue.push({ x, y });
     }
@@ -1860,9 +1879,15 @@ export function playDoor(map, pos, to = null) {
   const k = cellKey(pos.x, pos.y);
   const door = m.doors[k];
   if (!door) return null;
+  /* A SECRET DOOR IS FOUND BEFORE IT IS OPENED. A click on one nobody has
+     found yet finds it and leaves it shut: the table sees a door appear in
+     the wall, and the next click opens it. Opening it by name finds it too. */
+  if (doorHidden(door) && !to) return { doors: { ...m.doors, [k]: { ...door, found: true } } };
   const state = to && DOOR_STATES.includes(to) ? to : toggledDoorState(door.state);
   if (state === door.state) return {};
-  const doors = { ...m.doors, [k]: { ...door, state } };
+  const next = { ...door, state };
+  if (door.kind === 'secret' && state === 'open') next.found = true;
+  const doors = { ...m.doors, [k]: next };
   const patch = { doors };
 
   /* SHUTTING A DOOR IS BACKTRACKING. What lies beyond it, counted from the
@@ -1892,7 +1917,7 @@ export function playDoor(map, pos, to = null) {
     const sides = [[0, -1], [1, 0], [0, 1], [-1, 0]]
       .filter(([dx, dy]) => !wallBetween(m, pos.x, pos.y, dx, dy))
       .map(([dx, dy]) => ({ x: pos.x + dx, y: pos.y + dy }))
-      .filter((c) => { const ck = cellKey(c.x, c.y); return m.floor[ck] && (!m.doors[ck] || m.doors[ck].state === 'open'); });
+      .filter((c) => { const ck = cellKey(c.x, c.y); return m.floor[ck] && (!m.doors[ck] || doorPassable(m.doors[ck])); });
     /* THE PARTY COMES TO THE DOOR, and stops at it.
 
        What is beyond a door is only SHOWN if it can be reached from where the
@@ -2463,6 +2488,30 @@ function inDoorway(m, x, y) {
   return sides === 1;
 }
 
+/* HOW A DOOR SITS, for drawing it. `edge` is the side of its square it
+   stands on, when it stands on one: a door from another program that says so
+   (readDoor), or a door in a partition (inDoorway), whose doorway is that
+   wall. `axis` is the way the passage through it runs, 'ns' or 'ew', worked
+   out from which sides of the square open onto deck: a door across an east
+   to west corridor is drawn north to south. A square open every way, or
+   none, counts as a north to south passage. */
+export function doorPlacement(map, x, y) {
+  const m = map;
+  const door = m.doors && m.doors[cellKey(x, y)];
+  if (!door) return null;
+  let edge = door.edge || null;
+  if (!edge && m.walls && inDoorway(m, x, y)) {
+    const w = m.walls;
+    edge = w[cellKey(x, y)] & WALL_EAST ? 'e' : w[cellKey(x, y)] & WALL_SOUTH ? 's'
+      : w[cellKey(x - 1, y)] & WALL_EAST ? 'w' : 'n';
+  }
+  if (edge) return { edge, axis: edge === 'e' || edge === 'w' ? 'ew' : 'ns' };
+  const open = (dx, dy) => Boolean(m.floor[cellKey(x + dx, y + dy)]) && !wallBetween(m, x, y, dx, dy);
+  const ns = (open(0, -1) ? 1 : 0) + (open(0, 1) ? 1 : 0);
+  const ew = (open(-1, 0) ? 1 : 0) + (open(1, 0) ? 1 : 0);
+  return { edge: null, axis: ew > ns ? 'ew' : 'ns' };
+}
+
 /* A step from one square to the next on a line, diagonals included. A
    diagonal step gets past only if one of the two ways round the corner is
    open: a wall on each of two sides of a corner seals it, as it would a
@@ -2565,7 +2614,12 @@ export function lineBlocked(map, from, to) {
 /* A sentence for what stopped a lane, for the ruler and the overlays. */
 export function blockedText(b) {
   if (!b) return '';
-  if (b.reason === 'door') return `a ${b.state} bulkhead`;
+  if (b.reason === 'door') {
+    // A secret door nobody has found is a wall, on the ruler as on the map.
+    if (b.hidden) return 'a wall';
+    if (b.kind === 'window') return b.state === 'jammed' ? 'a viewport with its shutters stuck' : 'a shuttered viewport';
+    return `a ${b.state} ${b.kind ? doorKindById(b.kind).name.toLowerCase() : 'bulkhead'}`;
+  }
   if (b.reason === 'obscured') return 'foliage or smoke';
   if (b.reason === 'cover') return 'cover';
   return 'a wall';
@@ -2619,8 +2673,9 @@ function walkLine(m, from, to, { sight = true } = {}) {
     if (isTarget) break;                       // the target's own square is not cover
     if (x === from.x && y === from.y) continue;
     const door = m.doors[k];
-    if (door && doorBlocks(door.state)) {
-      return { x, y, reason: 'door', state: door.state, kind: door.kind };
+    // Sight goes through an open viewport; a blast or a flame does not.
+    if (door && (sight ? doorBlocks(door.state) : doorSeals(door))) {
+      return { x, y, reason: 'door', state: door.state, kind: door.kind, hidden: doorHidden(door) };
     }
     // Cover that stands head-high stops the lane; a railing does not, which
     // is the whole point of keeping the two apart.

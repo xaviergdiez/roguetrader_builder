@@ -3,7 +3,7 @@ import TipButton from './TipButton.jsx';
 import {
   MAP_THEMES, themeById, readMap, cellKey, parseKey,
   TILE_CATALOG, TILE_CATEGORIES, stampCells, paintCells,
-  wallMask, cornerPillar, wallBetween, WALL_N, WALL_E, WALL_S, WALL_W,
+  wallMask, cornerPillar, wallBetween, doorPlacement, doorHidden, WALL_N, WALL_E, WALL_S, WALL_W,
   DOOR_STATES, nextDoorState, MARKER_TYPES, markerTypeById, TARGET_BONUS,
   reachBetween, rangeRings, areaCells, coneCells, visibleCells, unobstructed,
   overlayKindFor, onDeck, revealArea, concealArea, visibleExplored, fitGrid, brushCells,
@@ -44,6 +44,7 @@ import useBackdropMedia from './useBackdropMedia.js';
 import { measureMedia } from './measureMedia.js';
 import { readUvtt, uvttToMap, UVTT_METRES_PER_SQUARE } from './uvtt.js';
 import { runFrames, reveal } from './gsapcdn.js';
+import { drawDoor } from './doorart.js';
 import { wallLook, thinSides, floorRooms, roomTileTransform, noiseTile, grimeStrength } from './maplook.js';
 import {
   TRIGGER_WHEN, TRIGGER_DOORS, newTrigger, triggerById, triggerAt, paintTrigger, updateTrigger, rearmAll, anyArmed
@@ -2159,7 +2160,8 @@ export default function BattleMap({
       // hatch without erasing it first.
       doors[k] = (here && here.kind === doorKind)
         ? { ...here, state: nextDoorState(here.state) }
-        : { kind: doorKind, state: 'closed' };
+        // A viewport goes in with its shutters up: glass is the point of it.
+        : { kind: doorKind, state: doorKind === 'window' ? 'open' : 'closed' };
       // Opening a door is a noise: anything hidden within earshot comes up
       // on the scope as a ping, without saying what it is.
       const opened = doors[k].state === 'open' && !(here && here.state === 'open');
@@ -2930,7 +2932,9 @@ export default function BattleMap({
     for (const [k, door] of Object.entries(m.doors)) {
       const p = parseKey(k);
       if (p) {
-        g.fillStyle = door.state === 'open' ? '#2ecc71' : door.state === 'jammed' ? '#f39c12' : '#e74c3c';
+        // A secret door nobody has found is wall on the table's copy.
+        g.fillStyle = doorHidden(door) ? (projecting ? '#2a2f36' : '#b48cff')
+          : door.state === 'open' ? '#2ecc71' : door.state === 'jammed' ? '#f39c12' : '#e74c3c';
         g.fillRect(p.x, p.y, 1, 1);
       }
     }
@@ -3434,109 +3438,29 @@ export default function BattleMap({
       ctx.restore();
       }
 
-      // 5. Bulkheads.
+      // 5. Doors, each kind its own picture and each state its own shape
+      //    (doorart.js). A secret door nobody has found is drawn as wall:
+      //    on the table's screen with nothing to give it away, on the GM's
+      //    ringed so the GM knows it is there.
+      const doorLooks = new Map();
+      const doorLook = (cx, cy) => {
+        const id = m.ground[cx + ',' + cy] || m.theme;
+        if (!doorLooks.has(id)) {
+          const t = resolveTheme(id, customThemes) || theme;
+          doorLooks.set(id, { look: wallLook(t), accent: t.accent });
+        }
+        return doorLooks.get(id);
+      };
+      const gmEyes = !(projecting && tab !== 'build');
       each(m.doors, (cx, cy, door) => {
-        const { kind, state } = door;
-        const x0 = cx * px, y0 = cy * px;
-        const stateColour = state === 'open' ? '#2ecc71' : state === 'jammed' ? '#f39c12' : '#e74c3c';
-        /* A door drawn as a picture still has to say whether it is SHUT, and
-           the pictures cannot: open has its own art, but jammed and closed are
-           the same leaf and the difference decides whether the party can walk
-           through. So the state keeps its colour, as a frame around the art
-           rather than the bar that was the whole drawing before. */
-        /* A cave's neck (caverns.js) has no leaf: open, it is a dashed
-           threshold, enough to see the cavern ends there; shut, it is a
-           rockfall. */
-        if (kind === 'passage') {
-          ctx.save();
-          if (state === 'open') {
-            ctx.setLineDash([px * 0.12, px * 0.1]);
-            ctx.strokeStyle = 'rgba(46,204,113,0.75)';
-            ctx.lineWidth = Math.max(1.5, px * 0.05);
-            ctx.strokeRect(x0 + px * 0.14, y0 + px * 0.14, px * 0.72, px * 0.72);
-          } else {
-            ctx.fillStyle = 'rgba(122,112,100,0.95)';
-            for (const [fx, fy, fr] of [[0.3, 0.35, 0.16], [0.62, 0.3, 0.13], [0.5, 0.62, 0.19], [0.24, 0.7, 0.11], [0.76, 0.66, 0.12]]) {
-              ctx.beginPath(); ctx.arc(x0 + px * fx, y0 + px * fy, px * fr, 0, Math.PI * 2); ctx.fill();
-            }
-            ctx.strokeStyle = stateColour; ctx.lineWidth = Math.max(1.5, px * 0.05);
-            ctx.strokeRect(x0 + 1, y0 + 1, px - 2, px - 2);
-          }
-          ctx.restore();
-          return;
-        }
-        /* An airlock is a door that can open onto nothing, and it is ringed in
-           hazard stripes so nobody opens one by mistake. */
-        const lockStripes = () => {
-          if (kind !== 'airlock') return;
-          ctx.save();
-          ctx.lineWidth = Math.max(2, px * 0.08);
-          const o = px * 0.14;
-          ctx.strokeStyle = 'rgba(241,196,15,0.95)';
-          ctx.strokeRect(x0 + o, y0 + o, px - o * 2, px - o * 2);
-          ctx.strokeStyle = 'rgba(15,15,15,0.95)';
-          ctx.setLineDash([px * 0.1, px * 0.1]);
-          ctx.strokeRect(x0 + o, y0 + o, px - o * 2, px - o * 2);
-          ctx.restore();
-        };
-        /* A door in a doorway on a grid line: the leaf along that side of
-           its square, in the colour of its state, solid while it is shut and
-           an outline once it is open. The square is ringed faintly, because
-           the square is what is clicked. */
-        if (door.edge) {
-          const t2 = Math.max(4, px * 0.16), in2 = px * 0.06;
-          const leaf = door.edge === 'e' ? [x0 + px - t2, y0 + in2, t2, px - in2 * 2]
-            : door.edge === 'w' ? [x0, y0 + in2, t2, px - in2 * 2]
-              : door.edge === 's' ? [x0 + in2, y0 + px - t2, px - in2 * 2, t2]
-                : [x0 + in2, y0, px - in2 * 2, t2];
-          ctx.save();
-          ctx.globalAlpha = 0.35;
-          ctx.strokeStyle = stateColour;
-          ctx.lineWidth = 1;
-          ctx.strokeRect(x0 + 1, y0 + 1, px - 2, px - 2);
-          ctx.globalAlpha = 1;
-          if (state === 'open') {
-            ctx.setLineDash([3, 3]);
-            ctx.strokeStyle = stateColour; ctx.lineWidth = 2;
-            ctx.strokeRect(...leaf);
-          } else {
-            ctx.fillStyle = stateColour; ctx.fillRect(...leaf);
-            ctx.strokeStyle = '#0b0e14'; ctx.lineWidth = 1; ctx.strokeRect(...leaf);
-          }
-          ctx.restore();
-          lockStripes();
-          return;
-        }
-        const tok = tokenAt('door', kind, state, cx, cy);
-        if (tok) {
-          drawToken(ctx, tok, x0, y0, px);
-          lockStripes();
-          ctx.strokeStyle = stateColour;
-          ctx.lineWidth = Math.max(1.5, px * 0.05);
-          ctx.globalAlpha = 0.9;
-          const o = ctx.lineWidth / 2;
-          ctx.strokeRect(x0 + o, y0 + o, px - ctx.lineWidth, px - ctx.lineWidth);
-          ctx.globalAlpha = 1;
-          return;
-        }
-        ctx.fillStyle = stateColour;
-        const leaf = Math.max(3, px * 0.16);
-        // A hatch is drawn narrow and short of the walls, a bulkhead spans the
-        // opening: the one you can crawl through should not look like the one
-        // you need a melta for.
-        const hatch = kind === 'hatch';
-        const inset = hatch ? px * 0.26 : 2;
-        const bh = hatch ? Math.max(4, px * 0.17) : Math.max(6, px * 0.3);
-        if (state === 'open') {
-          ctx.fillRect(x0 + inset, y0 + inset, leaf, px - inset * 2);
-          ctx.fillRect(x0 + px - inset - leaf, y0 + inset, leaf, px - inset * 2);
-        } else {
-          ctx.fillRect(x0 + inset, y0 + px / 2 - bh / 2, px - inset * 2, bh);
-          ctx.strokeStyle = '#0b0e14';
-          ctx.lineWidth = hatch ? 1 : 2;
-          ctx.strokeRect(x0 + inset, y0 + px / 2 - bh / 2, px - inset * 2, bh);
-        }
-        lockStripes();
+        const lk = doorLook(cx, cy);
+        const hatchTok = door.kind === 'hatch' ? tokenAt('door', 'hatch', door.state, cx, cy) : null;
+        drawDoor(ctx, {
+          kind: door.kind, state: door.state, x0: cx * px, y0: cy * px, px, z,
+          placement: doorPlacement(m, cx, cy), look: lk.look, accent: lk.accent,
+          hidden: doorHidden(door), gm: gmEyes, hatchImg: hatchTok && hatchTok.img,
+          seed: cx * 7919 + cy * 104729 + 1
+        });
       });
 
       // 6. Markers.
@@ -5119,13 +5043,26 @@ export default function BattleMap({
     const at = menu && menu.cell;
     const here = at && m.doors[cellKey(at.x, at.y)];
     if (here) {
+      const name = doorKindById(here.kind).name.toLowerCase();
       for (const st of DOOR_STATES) {
         a.push({
           key: 'door-' + st,
-          label: `${st === 'jammed' ? 'Jam' : st === 'open' ? 'Open' : 'Shut'} the ${
-            doorKindById(here.kind).name.toLowerCase()}`,
+          label: here.kind === 'window'
+            ? (st === 'open' ? 'Raise the shutters' : st === 'closed' ? 'Lower the shutters' : 'Jam the shutters')
+            : `${st === 'jammed' ? 'Jam' : st === 'open' ? 'Open' : 'Shut'} the ${name}`,
           checked: here.state === st,
           run: () => clickDoor({ x: at.x, y: at.y }, st)
+        });
+      }
+      /* A secret door is found, or hidden again, by name: hiding it shuts it,
+         because an open door in a wall is no secret. */
+      if (here.kind === 'secret') {
+        const k = cellKey(at.x, at.y);
+        a.push({
+          key: 'door-found', label: 'Found by the party', checked: Boolean(here.found),
+          run: () => patch({ doors: { ...m.doors, [k]: here.found
+            ? { kind: 'secret', state: 'closed' }
+            : { ...here, found: true } } })
         });
       }
     }
@@ -7105,7 +7042,7 @@ export default function BattleMap({
               {hereGroups().map(renderGroup)}
               {hereHas && menuItem({ key: 'clear-here', label: 'Clear this square', run: clearHere })}
               {m.doors[hereKey] && menuItem({
-                key: 'remove-door', label: `Remove the ${m.doors[hereKey].kind === 'hatch' ? 'hatch' : 'door'}`,
+                key: 'remove-door', label: `Remove the ${doorKindById(m.doors[hereKey].kind).name.toLowerCase()}`,
                 run: () => { const doors = { ...m.doors }; delete doors[hereKey]; patch({ doors }); }
               })}
               <div className="rt-bm-menu-sep" />

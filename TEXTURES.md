@@ -279,3 +279,23 @@ Nothing draws from this sheet yet. `FIXTURE_SLOTS` and `fixtureRole()` in
 `src/spritesheet.js` are the table that will, and `mapprompt.check.mjs` holds
 the prompt's cell order to it, so the picture and the code cannot disagree about
 which cell is the turret. Keep the two lists in step if a cell is ever added.
+
+---
+
+## How a floor is drawn over
+
+The tile is not laid the same way everywhere. Each room (squares joined
+without crossing a wall, with a doorway as the edge) lays it one of the eight
+ways a square can lie, from its own start point (`src/maplook.js`). That is
+why a texture must tile **under rotation and mirroring too**: a seamless
+square tile does, as long as nothing in it has a direction (a cast shadow, a
+light from one side, lettering). The joins between rooms fall on walls and
+doorways.
+
+Over the floor go, in order: where two grounds meet with no wall between
+them, each fades a little way into the other; two faint stain fields at
+unrelated scales (grime, strength from the ground's `wash`); and a shadow
+along every wall, deep on the north and west sides of a room and shallow on
+the south and east, because the map is lit from the top left. Walls take a
+material per ground (`WALL_LOOKS` in `src/maplook.js`); a generated or
+uploaded ground gets one read off its own floor colour.

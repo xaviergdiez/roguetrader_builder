@@ -3,7 +3,7 @@ import TipButton from './TipButton.jsx';
 import {
   MAP_THEMES, themeById, readMap, cellKey, parseKey,
   TILE_CATALOG, TILE_CATEGORIES, stampCells, paintCells,
-  wallMask, cornerPillar, WALL_N, WALL_E, WALL_S, WALL_W,
+  wallMask, cornerPillar, wallBetween, WALL_N, WALL_E, WALL_S, WALL_W,
   DOOR_STATES, nextDoorState, MARKER_TYPES, markerTypeById, TARGET_BONUS,
   reachBetween, rangeRings, areaCells, coneCells, visibleCells, unobstructed,
   overlayKindFor, onDeck, revealArea, concealArea, visibleExplored, fitGrid, brushCells,
@@ -44,6 +44,7 @@ import useBackdropMedia from './useBackdropMedia.js';
 import { measureMedia } from './measureMedia.js';
 import { readUvtt, uvttToMap, UVTT_METRES_PER_SQUARE } from './uvtt.js';
 import { runFrames, reveal } from './gsapcdn.js';
+import { wallLook, thinSides, floorRooms, roomTileTransform, noiseTile, grimeStrength } from './maplook.js';
 import {
   TRIGGER_WHEN, TRIGGER_DOORS, newTrigger, triggerById, triggerAt, paintTrigger, updateTrigger, rearmAll, anyArmed
 } from './triggers.js';
@@ -569,6 +570,56 @@ function drawDrag(ctx, x0, y0, px, dx, dy, d, reach) {
    that prop has no front (see spriteTurn). The turn is about the square's own
    centre, so a rotated crate stays in its square rather than wandering into
    the next one. */
+/* ---- the look of the deck: grime, room-turned floors, contact shadows ----
+   See maplook.js for the why. These are the canvas halves of it. */
+
+// Two faint stain fields at unrelated scales, built once per page. Black with
+// the noise as its alpha, so laying one over a floor only ever darkens it.
+const GRIME = { coarse: null, fine: null };
+function grimeCanvas(which) {
+  if (GRIME[which]) return GRIME[which];
+  if (typeof document === 'undefined') return null;
+  const size = 256;
+  const field = noiseTile(size, which === 'coarse' ? 5 : 11, which === 'coarse' ? 11 : 23);
+  const c = document.createElement('canvas');
+  c.width = size; c.height = size;
+  const g = c.getContext('2d');
+  const img = g.createImageData(size, size);
+  for (let i = 0; i < field.length; i++) {
+    // Only the darker half of the field stains: blotches on a clean floor,
+    // not a floor dimmed all over.
+    const a = Math.max(0, field[i] - 0.42) / 0.58;
+    img.data[i * 4 + 3] = Math.round(255 * Math.pow(a, 1.3));
+  }
+  g.putImageData(img, 0, 0);
+  GRIME[which] = c;
+  return c;
+}
+
+// A pattern turned and moved for one room. Where the browser cannot move a
+// pattern, the floor is laid as it always was.
+function placePattern(pattern, abcdef) {
+  if (!pattern || typeof pattern.setTransform !== 'function' || typeof DOMMatrix === 'undefined') return pattern;
+  try { pattern.setTransform(new DOMMatrix(abcdef)); } catch { /* laid unturned */ }
+  return pattern;
+}
+
+// Props and cover sit ON the floor: a soft shadow down and to the right,
+// from the same top-left light the walls are lit by. Canvas shadows are in
+// screen pixels, so they are scaled by the zoom to stay the same on the deck.
+// Before the room map is ready: every square in one room, as floors always lay.
+const NO_ROOMS = { size: 0, at: () => null, get: () => undefined };
+
+function withContactShadow(ctx, px, z, fn) {
+  ctx.save();
+  ctx.shadowColor = 'rgba(0,0,0,0.55)';
+  ctx.shadowBlur = px * 0.14 * z;
+  ctx.shadowOffsetX = px * 0.05 * z;
+  ctx.shadowOffsetY = px * 0.08 * z;
+  fn();
+  ctx.restore();
+}
+
 function drawToken(ctx, tok, x0, y0, px) {
   if (!tok.turn) { ctx.drawImage(tok.img, x0, y0, px, px); return; }
   ctx.save();
@@ -957,6 +1008,20 @@ export default function BattleMap({
 }) {
   const m = useMemo(() => readMap(map), [map]);
   const theme = resolveTheme(m.theme, customThemes);
+  // Which room each square is in, so each room can lay its floor its own way
+  // round (maplook.js). Rebuilt only when the deck's shape changes.
+  // On a very large grid it is rebuilt a moment after the edits stop instead,
+  // so painting a corridor never waits on it; until then the new squares lie
+  // the deck's default way round.
+  const bigGrid = m.cols * m.rows > 90000;
+  const roomsNow = useMemo(() => (bigGrid ? null : floorRooms(m.floor, m.doors, m.walls)), [bigGrid, m.floor, m.doors, m.walls]);
+  const [roomsLate, setRoomsLate] = useState(null);
+  useEffect(() => {
+    if (!bigGrid) return undefined;
+    const t = setTimeout(() => setRoomsLate(floorRooms(m.floor, m.doors, m.walls)), 250);
+    return () => clearTimeout(t);
+  }, [bigGrid, m.floor, m.doors, m.walls]);
+  const rooms = roomsNow || roomsLate || NO_ROOMS;
 
   // A deck with the fog on is one being played, so it opens on the Play tab with
   // the tool that runs a crawl in hand; a deck being drawn opens on Build.
@@ -2935,39 +3000,170 @@ export default function BattleMap({
     } else {
       // 1. The deck, textured, clipped to the painted cells so unbuilt grid
       //    stays void rather than becoming a rectangle of corridor.
-      /* Grouped by the ground painted on each square, so a deck that runs
-         from ice to deck plate is drawn in one pass per terrain rather than
-         one per square. Unpainted squares fall to the deck's own ground. */
-      const byGround = new Map();
+      /* Grouped by the ground painted on each square AND the room it is in.
+         Each room lays the ground's tile its own way round (one of the eight
+         lies of a square, from a fresh start point; maplook.js), so the
+         repeat a big deck shows when every room is cut from one sheet is
+         gone. A seamless tile turned or mirrored is still seamless, and the
+         joins between rooms fall on walls and doorways. Unpainted squares
+         fall to the deck's own ground. */
+      const groups = new Map();
+      const floorXY = [];
       for (let x = c0; x <= c1; x++) {
         for (let y = r0; y <= r1; y++) {
           const k = x + ',' + y;
           if (!m.floor[k] || underPic(x, y)) continue;
+          floorXY.push(x, y);
           const id = m.ground[k] || m.theme;
-          const list = byGround.get(id);
-          if (list) list.push(x, y); else byGround.set(id, [x, y]);
+          const gk = id + '|' + (rooms.get(k) || '_');
+          const g = groups.get(gk);
+          if (g) g.xy.push(x, y); else groups.set(gk, { id, room: rooms.get(k) || '_', xy: [x, y] });
         }
       }
-      for (const [id, xy] of byGround) {
+      const patterns = new Map();
+      const patternFor = (id) => {
+        if (patterns.has(id)) return patterns.get(id);
+        const src = groundSrc(id);
+        const img = src ? texturesRef.current.get(src) : null;
+        let pat = null;
+        try { pat = img ? ctx.createPattern(img, 'repeat') : null; } catch { pat = null; }
+        const rec = { pat, size: img ? (img.naturalWidth || img.width || 1024) : 1024 };
+        patterns.set(id, rec);
+        return rec;
+      };
+      const themeFor = (id) => resolveTheme(id, customThemes) || theme;
+      for (const g of groups.values()) {
         // Each ground brings its OWN fallback and wash: the wash is tuned to
         // how bright that particular floor is, so sharing the deck's would
         // wash a pale ice shelf like dark deck plate.
-        const t = resolveTheme(id, customThemes) || theme;
-        const src = groundSrc(id);
-        const img = src ? texturesRef.current.get(src) : null;
+        const t = themeFor(g.id);
+        const { pat, size } = patternFor(g.id);
+        let bx0 = Infinity, by0 = Infinity, bx1 = -Infinity, by1 = -Infinity;
         ctx.save();
         ctx.beginPath();
-        for (let i = 0; i < xy.length; i += 2) ctx.rect(xy[i] * px, xy[i + 1] * px, px, px);
+        for (let i = 0; i < g.xy.length; i += 2) {
+          const x = g.xy[i], y = g.xy[i + 1];
+          ctx.rect(x * px, y * px, px, px);
+          if (x < bx0) bx0 = x; if (x > bx1) bx1 = x; if (y < by0) by0 = y; if (y > by1) by1 = y;
+        }
         ctx.clip();
-        ctx.fillStyle = img ? (ctx.createPattern(img, 'repeat') || t.fallback) : t.fallback;
-        ctx.fillRect(c0 * px, r0 * px, (c1 - c0 + 1) * px, (r1 - r0 + 1) * px);
+        ctx.fillStyle = pat ? placePattern(pat, roomTileTransform(g.room, g.id, size)) : t.fallback;
+        ctx.fillRect(bx0 * px, by0 * px, (bx1 - bx0 + 1) * px, (by1 - by0 + 1) * px);
         // The wash knocks a busy photographic deck back so tokens, the grid
         // and the templates read over it. A pale drawn deck has none of that
         // noise and a dark grid of its own, so washing it would only turn a
         // deliberately clean floor grey.
         ctx.fillStyle = `rgba(0,0,0,${t.wash})`;
-        ctx.fillRect(c0 * px, r0 * px, (c1 - c0 + 1) * px, (r1 - r0 + 1) * px);
+        ctx.fillRect(bx0 * px, by0 * px, (bx1 - bx0 + 1) * px, (by1 - by0 + 1) * px);
         ctx.restore();
+      }
+
+      if (floorXY.length) {
+        /* 1a. Where one ground meets another with no wall between them, each
+           runs a little way into the other, fading as it goes, so ice meets
+           deck plate as terrain does instead of stopping dead on a grid
+           line. Four bands of falling strength, a ninth of a square each:
+           soft enough at table distance, and no offscreen canvas to pay for
+           every frame. */
+        const BANDS = [0.5, 0.33, 0.19, 0.08];
+        const bw = (px * 0.42) / BANDS.length;
+        const bleed = (fromK, x0, y0, dirX, dirY) => {
+          const id = m.ground[fromK] || m.theme;
+          const t = themeFor(id);
+          const { pat, size } = patternFor(id);
+          const fillStrip = (i) => {
+            const off = i * bw;
+            if (dirX) return [dirX > 0 ? x0 + off : x0 + px - off - bw, y0, bw, px];
+            return [x0, dirY > 0 ? y0 + off : y0 + px - off - bw, px, bw];
+          };
+          ctx.save();
+          if (pat) placePattern(pat, roomTileTransform(rooms.get(fromK) || '_', id, size));
+          for (let i = 0; i < BANDS.length; i++) {
+            const r = fillStrip(i);
+            ctx.globalAlpha = BANDS[i];
+            ctx.fillStyle = pat || t.fallback;
+            ctx.fillRect(...r);
+            ctx.fillStyle = `rgba(0,0,0,${t.wash})`;
+            ctx.fillRect(...r);
+          }
+          ctx.restore();
+        };
+        for (let i = 0; i < floorXY.length; i += 2) {
+          const x = floorXY[i], y = floorXY[i + 1];
+          const k = x + ',' + y;
+          const gA = m.ground[k] || m.theme;
+          for (const [dx, dy] of [[1, 0], [0, 1]]) {
+            const nk = (x + dx) + ',' + (y + dy);
+            if (!m.floor[nk] || underPic(x + dx, y + dy)) continue;
+            const gB = m.ground[nk] || m.theme;
+            if (gA === gB || m.doors[k] || m.doors[nk] || wallBetween(m, x, y, dx, dy)) continue;
+            // B into A from their shared edge, and A into B the other way.
+            bleed(nk, x * px, y * px, -dx, -dy);
+            bleed(k, (x + dx) * px, (y + dy) * px, dx, dy);
+          }
+        }
+
+        /* 1b. Grime: two faint stain fields at unrelated scales over every
+           square of floor. It is what a used deck looks like, and with three
+           periods (the tile's and the two stains') the repeat comes round
+           only every few hundred squares. As strong as the deck's own ground
+           allows: a scrubbed station takes little. */
+        const coarse = grimeCanvas('coarse'), fine = grimeCanvas('fine');
+        if (coarse && fine) {
+          ctx.save();
+          ctx.beginPath();
+          for (let i = 0; i < floorXY.length; i += 2) ctx.rect(floorXY[i] * px, floorXY[i + 1] * px, px, px);
+          ctx.clip();
+          const strength = grimeStrength(theme);
+          const lay = (canvas, squares, alpha) => {
+            const pat = ctx.createPattern(canvas, 'repeat');
+            if (!pat) return;
+            const k = (squares * px) / canvas.width;
+            placePattern(pat, [k, 0, 0, k, 0, 0]);
+            ctx.globalAlpha = alpha;
+            ctx.fillStyle = pat;
+            ctx.fillRect(c0 * px, r0 * px, (c1 - c0 + 1) * px, (r1 - r0 + 1) * px);
+          };
+          lay(coarse, 37, strength);
+          lay(fine, 13, strength * 0.55);
+          ctx.restore();
+        }
+
+        /* 1c. Shade where floor meets wall. The map is lit from the top left,
+           so a wall on the north or west side of a room throws a shadow
+           across the floor beside it and one on the south or east only
+           darkens the corner a little. This one pass is most of why a
+           painted map looks deep and a tiled one flat. */
+        const shade = (depth, alpha) => {
+          const g = ctx.createLinearGradient(0, 0, 0, depth);
+          g.addColorStop(0, `rgba(0,0,0,${alpha})`);
+          g.addColorStop(1, 'rgba(0,0,0,0)');
+          return g;
+        };
+        const deep = px * 0.6, shallow = px * 0.3;
+        const castN = shade(deep, 0.62), castW = shade(deep, 0.52), softS = shade(shallow, 0.3), softE = shade(shallow, 0.26);
+        const hull = Math.max(4, Math.floor(px * 0.22)), part = Math.max(3, Math.floor(px * 0.13));
+        for (let i = 0; i < floorXY.length; i += 2) {
+          const cx = floorXY[i], cy = floorXY[i + 1];
+          const mask = wallMask(m.floor, cx, cy, m);
+          if (!mask) continue;
+          const thin = thinSides(m.walls, cx, cy);
+          const tk = (bit) => (thin & bit ? part : hull);
+          const x0 = cx * px, y0 = cy * px;
+          const band = (gradient, tx, ty, rot, len, depth) => {
+            ctx.save();
+            ctx.translate(tx, ty);
+            ctx.rotate(rot);
+            ctx.fillStyle = gradient;
+            ctx.fillRect(0, 0, len, depth);
+            ctx.restore();
+          };
+          // Each gradient runs 0 -> depth along its own y, turned to face into the room.
+          if (mask & WALL_N) band(castN, x0, y0 + tk(1), 0, px, deep);
+          if (mask & WALL_W) band(castW, x0 + tk(8), y0 + px, -Math.PI / 2, px, deep);
+          if (mask & WALL_S) band(softS, x0 + px, y0 + px - tk(4), Math.PI, px, shallow);
+          if (mask & WALL_E) band(softE, x0 + px - tk(2), y0, Math.PI / 2, px, shallow);
+        }
       }
     }
 
@@ -2985,48 +3181,79 @@ export default function BattleMap({
       //    cannot disagree with the deck they edge. A thin wall across the
       //    deck is drawn the same way, a side of it to each room it makes, so
       //    a partition looks like the walls round it and meets them.
-      /* Drawn as STRUCTURE, apart from both the floor and the void: a
-         steel band a fifth of a square thick, the ground's accent along its
-         face, a dark seam along its back. Black, it vanished into a dark
-         ground on one side and the void on the other, and only a hairline
-         of accent said a wall was there at all. */
-      const thick = Math.max(4, Math.floor(px * 0.2));
-      const STEEL = 'rgba(62,68,79,0.97)';
-      const face = Math.max(1.5, px * 0.05);
-      const line = (ax, ay, bx, by) => { ctx.beginPath(); ctx.moveTo(ax, ay); ctx.lineTo(bx, by); ctx.stroke(); };
+      /* Drawn as STRUCTURE, apart from both the floor and the void (black,
+         a wall vanished into a dark ground on one side and the void on the
+         other). Each wall in its own ground's material (maplook.js: steel on a ship,
+         rock in a cave, ice on the shelf), lit from the top left like the
+         floor shading under it: the edges that face the light are pale and
+         the ones that face away dark, which is all the eye needs to read
+         height. Hull walls a fifth of a square thick, partitions thinner, so
+         the ship's outline reads before the rooms inside it. The ground's
+         accent runs along the middle as a trim line, as the hairline did. */
+      const hullThick = Math.max(4, Math.floor(px * 0.22));
+      const partThick = Math.max(3, Math.floor(px * 0.13));
+      const edge = Math.max(1, px * 0.045);
+      const looks = new Map();
+      const lookAt = (cx, cy) => {
+        const id = m.ground[cx + ',' + cy] || m.theme;
+        if (!looks.has(id)) looks.set(id, wallLook(resolveTheme(id, customThemes) || theme));
+        return looks.get(id);
+      };
       each(m.floor, (cx, cy) => {
         // A picture shows its own walls.
         if (bd && underPic(cx, cy)) return;
         const x0 = cx * px, y0 = cy * px;
         const mask = wallMask(m.floor, cx, cy, m);
-        const c = thick;
         const pil = [[-1, -1], [1, -1], [-1, 1], [1, 1]].filter(([dx, dy]) => cornerPillar(m.floor, cx, cy, dx, dy, m));
         if (!mask && !pil.length) return;
-        ctx.fillStyle = STEEL;
-        if (mask & WALL_N) ctx.fillRect(x0, y0, px, thick);
-        if (mask & WALL_S) ctx.fillRect(x0, y0 + px - thick, px, thick);
-        if (mask & WALL_W) ctx.fillRect(x0, y0, thick, px);
-        if (mask & WALL_E) ctx.fillRect(x0 + px - thick, y0, thick, px);
+        const look = lookAt(cx, cy);
+        const thin = thinSides(m.walls, cx, cy);
+        const tN = thin & 1 ? partThick : hullThick, tE = thin & 2 ? partThick : hullThick;
+        const tS = thin & 4 ? partThick : hullThick, tW = thin & 8 ? partThick : hullThick;
+        // The body.
+        ctx.fillStyle = look.wall;
+        if (mask & WALL_N) ctx.fillRect(x0, y0, px, tN);
+        if (mask & WALL_S) ctx.fillRect(x0, y0 + px - tS, px, tS);
+        if (mask & WALL_W) ctx.fillRect(x0, y0, tW, px);
+        if (mask & WALL_E) ctx.fillRect(x0 + px - tE, y0, tE, px);
         // Corner posts, including the inner corner a four-sided mask misses
-        // and the end of a partition, in the wall's own steel: in the grid
-        // colour they lit every corner and buried the deck under confetti.
-        for (const [dx, dy] of pil) ctx.fillRect(dx < 0 ? x0 : x0 + px - c, dy < 0 ? y0 : y0 + px - c, c, c);
+        // and the end of a partition, in the wall's own material.
+        for (const [dx, dy] of pil) {
+          const cw = dx < 0 ? tW : tE, ch = dy < 0 ? tN : tS;
+          const c = Math.max(cw, ch, partThick);
+          const px0 = dx < 0 ? x0 : x0 + px - c, py0 = dy < 0 ? y0 : y0 + px - c;
+          ctx.fillStyle = look.wall;
+          ctx.fillRect(px0, py0, c, c);
+          ctx.fillStyle = look.light;
+          ctx.fillRect(px0, py0, c, edge);
+          ctx.fillRect(px0, py0, edge, c);
+        }
         if (!mask) return;
-        // The back of the wall: a dark seam on the grid line, between a wall
-        // and the void or between the two sides of a partition.
-        ctx.strokeStyle = 'rgba(0,0,0,0.85)'; ctx.lineWidth = 1;
-        if (mask & WALL_N) line(x0, y0 + 0.5, x0 + px, y0 + 0.5);
-        if (mask & WALL_S) line(x0, y0 + px - 0.5, x0 + px, y0 + px - 0.5);
-        if (mask & WALL_W) line(x0 + 0.5, y0, x0 + 0.5, y0 + px);
-        if (mask & WALL_E) line(x0 + px - 0.5, y0, x0 + px - 0.5, y0 + px);
-        // Its face, in the ground's accent, stopping where it meets the next.
-        ctx.strokeStyle = theme.accent; ctx.lineWidth = face;
-        const w0 = mask & WALL_W ? thick : 0, w1 = mask & WALL_E ? thick : 0;
-        const h0 = mask & WALL_N ? thick : 0, h1 = mask & WALL_S ? thick : 0;
-        if (mask & WALL_N) line(x0 + w0, y0 + thick, x0 + px - w1, y0 + thick);
-        if (mask & WALL_S) line(x0 + w0, y0 + px - thick, x0 + px - w1, y0 + px - thick);
-        if (mask & WALL_W) line(x0 + thick, y0 + h0, x0 + thick, y0 + px - h1);
-        if (mask & WALL_E) line(x0 + px - thick, y0 + h0, x0 + px - thick, y0 + px - h1);
+        const w0 = mask & WALL_W ? tW : 0, w1 = mask & WALL_E ? tE : 0;
+        const h0 = mask & WALL_N ? tN : 0, h1 = mask & WALL_S ? tS : 0;
+        // The lit edges: the top of a north wall and the left of a west one
+        // face the light from outside; a south or east wall shows its lit
+        // face to the room.
+        ctx.fillStyle = look.light;
+        if (mask & WALL_N) ctx.fillRect(x0, y0, px, edge);
+        if (mask & WALL_W) ctx.fillRect(x0, y0, edge, px);
+        if (mask & WALL_S) ctx.fillRect(x0 + w0, y0 + px - tS, px - w0 - w1, edge);
+        if (mask & WALL_E) ctx.fillRect(x0 + px - tE, y0 + h0, edge, px - h0 - h1);
+        // The dark edges, opposite.
+        ctx.fillStyle = look.dark;
+        if (mask & WALL_N) ctx.fillRect(x0 + w0, y0 + tN - edge, px - w0 - w1, edge);
+        if (mask & WALL_W) ctx.fillRect(x0 + tW - edge, y0 + h0, edge, px - h0 - h1);
+        if (mask & WALL_S) ctx.fillRect(x0, y0 + px - edge, px, edge);
+        if (mask & WALL_E) ctx.fillRect(x0 + px - edge, y0, edge, px);
+        // The ground's accent as a trim line along the middle of the wall.
+        const trim = Math.max(1, px * 0.03);
+        ctx.globalAlpha = 0.55;
+        ctx.fillStyle = theme.accent;
+        if (mask & WALL_N) ctx.fillRect(x0 + w0, y0 + tN / 2 - trim / 2, px - w0 - w1, trim);
+        if (mask & WALL_S) ctx.fillRect(x0 + w0, y0 + px - tS / 2 - trim / 2, px - w0 - w1, trim);
+        if (mask & WALL_W) ctx.fillRect(x0 + tW / 2 - trim / 2, y0 + h0, trim, px - h0 - h1);
+        if (mask & WALL_E) ctx.fillRect(x0 + px - tE / 2 - trim / 2, y0 + h0, trim, px - h0 - h1);
+        ctx.globalAlpha = 1;
       });
 
       // 3a. Thin walls over a picture: the picture shows its own walls, so
@@ -3137,11 +3364,11 @@ export default function BattleMap({
         const x0 = cx * px, y0 = cy * px;
         // Shot-up cover says what it has left, whatever it is drawn as.
         const worn = () => { if (rec.wear) drawWear(ctx, x0, y0, px, cv.ap - rec.wear); };
-        if (cv.volatile) { drawTank(ctx, x0, y0, px); worn(); return; }
+        if (cv.volatile) { withContactShadow(ctx, px, z, () => drawTank(ctx, x0, y0, px)); worn(); return; }
         /* The art says which cover this is and roughly how tall it stands,
            which is the distinction the grey boxes were drawing by hand. */
         const tok = tokenAt('cover', rec.id, null, cx, cy, rec.turn);
-        if (tok) { drawToken(ctx, tok, x0, y0, px); worn(); return; }
+        if (tok) { withContactShadow(ctx, px, z, () => drawToken(ctx, tok, x0, y0, px)); worn(); return; }
         /* No picture for it: the flat drawing, and a barrier drawn flat
            follows its own direction too — a bar along the bottom edge when it
            lies across the square, down the right-hand edge when it stands. */
@@ -3316,11 +3543,11 @@ export default function BattleMap({
       each(m.markers, (cx, cy, mk) => {
         const mx = cx * px + px / 2, my = cy * px + px / 2;
         if (mk.type === 'cogitator') {
-          drawTerminal(ctx, cx * px, cy * px, px, mk.state, tokenAt('cover', 'machinery', null, cx, cy));
+          withContactShadow(ctx, px, z, () => drawTerminal(ctx, cx * px, cy * px, px, mk.state, tokenAt('cover', 'machinery', null, cx, cy)));
           return;
         }
-        if (mk.type === 'turret') { drawTurret(ctx, cx * px, cy * px, px, mk.facing, mk.state); return; }
-        if (mk.type === 'shrine') { drawShrine(ctx, cx * px, cy * px, px); return; }
+        if (mk.type === 'turret') { withContactShadow(ctx, px, z, () => drawTurret(ctx, cx * px, cy * px, px, mk.facing, mk.state)); return; }
+        if (mk.type === 'shrine') { withContactShadow(ctx, px, z, () => drawShrine(ctx, cx * px, cy * px, px)); return; }
         if (mk.type === 'vent') { drawVent(ctx, cx * px, cy * px, px, tokenAt('marker', 'vent', null, cx, cy)); return; }
         ctx.fillStyle = markerTypeById(mk.type).colour;
         ctx.globalAlpha = 0.55;
@@ -3416,6 +3643,33 @@ export default function BattleMap({
         for (let x = c0; x <= c1; x++) {
           for (let y = r0; y <= r1; y++) {
             if (!shown[x + ',' + y]) ctx.fillRect(x * px, y * px, px, px);
+          }
+        }
+        /* A soft edge, drawn into the SEEN side only: where a room the party
+           can see meets deck they have not, the dark fades out over half a
+           square instead of stopping on a grid line. The unseen squares stay
+           solid, so nothing of them leaks onto the table; only edges onto
+           unexplored deck soften, not walls onto the void. */
+        {
+          const FOG_BANDS = [0.55, 0.36, 0.2, 0.08];
+          const fw = (px * 0.5) / FOG_BANDS.length;
+          const base = projecting ? 1 : 0.82;
+          for (let x = c0; x <= c1; x++) {
+            for (let y = r0; y <= r1; y++) {
+              if (!shown[x + ',' + y] || !m.floor[x + ',' + y]) continue;
+              for (const [dx, dy] of [[0, -1], [1, 0], [0, 1], [-1, 0]]) {
+                const nk = (x + dx) + ',' + (y + dy);
+                if (shown[nk] || !m.floor[nk]) continue;
+                for (let i = 0; i < FOG_BANDS.length; i++) {
+                  ctx.fillStyle = `rgba(3,4,6,${(FOG_BANDS[i] * base).toFixed(3)})`;
+                  const off = i * fw;
+                  if (dx === 1) ctx.fillRect(x * px + px - off - fw, y * px, fw, px);
+                  else if (dx === -1) ctx.fillRect(x * px + off, y * px, fw, px);
+                  else if (dy === 1) ctx.fillRect(x * px, y * px + px - off - fw, px, fw);
+                  else ctx.fillRect(x * px, y * px + off, px, fw);
+                }
+              }
+            }
           }
         }
         /* A DOWNLOADED PLAN, as a blueprint under the fog. A mapped square

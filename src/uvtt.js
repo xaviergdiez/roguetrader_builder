@@ -40,7 +40,10 @@
 
    Pure: see uvtt.check.mjs. */
 
-import { readMap, cellKey, visibleCells, WALL_EAST, WALL_SOUTH, MAX_GRID } from './battlemap.js';
+import {
+  readMap, cellKey, visibleCells, WALL_EAST, WALL_SOUTH, MAX_GRID,
+  wallBetween, doorPlacement, doorHidden, coverById, readCover, roomsOf
+} from './battlemap.js';
 
 export const UVTT_EXTENSIONS = ['.dd2vtt', '.uvtt', '.df2vtt', '.json'];
 export const UVTT_METRES_PER_SQUARE = 1.5;
@@ -221,3 +224,157 @@ export function uvttToMap(u, { backdrop = null } = {}) {
     }
   };
 }
+
+/* ------------------------------ a deck going out ------------------------------
+
+   The same format the other way: a deck from here, for Foundry, Roll20's
+   importers, Owlbear Rodeo, Dungeon Alchemist and the rest.
+
+   THE PICTURE is the deck drawn clean by the caller (no grid, no fog, no
+   GM's notes), `pixelsPerGrid` pixels to the square.
+
+   THE WALLS are every edge of deck that faces no deck (the hull) and every
+   thin wall (a partition), as lines along the grid, joined end to end so a
+   long hull wall is one line rather than forty.
+
+   THE DOORS are portals along the line their leaf is drawn on: the side of
+   the square for a door in a doorway, across its middle otherwise. A secret
+   door nobody has found is wall: the file is for the players' program. A
+   viewport has no counterpart in the format: shuttered it is wall, and with
+   its shutters up it goes out as an open portal, so the GM still has a
+   thing there to shut.
+
+   Cover that stands head-high (a cargo stack) is an outline in
+   objects_line_of_sight, as these programs keep furniture that blocks
+   sight. The deck's light is the ambient level, and on a dim or dark deck
+   one light in each room for the squares lit there.
+
+   Pure: see uvtt.check.mjs. */
+
+const AMBIENT_FOR = { clear: 'ffffffff', dim: 'ff595959', smoke: 'ff595959', rain: 'ff595959', dark: 'ff141414' };
+const LIGHT_COLOUR = 'ffffe2b0';
+
+// Unit edges joined into the longest lines they make. `h` is keyed by the
+// left end of a horizontal unit edge, `v` by the top end of a vertical one.
+function joinEdges(h, v) {
+  const lines = [];
+  const run = (set, horizontal) => {
+    const byLine = new Map();
+    for (const k of set) {
+      const [x, y] = k.split(',').map(Number);
+      const line = horizontal ? y : x, at = horizontal ? x : y;
+      if (!byLine.has(line)) byLine.set(line, []);
+      byLine.get(line).push(at);
+    }
+    for (const [line, ats] of [...byLine.entries()].sort((a, b) => a[0] - b[0])) {
+      ats.sort((a, b) => a - b);
+      let from = ats[0], to = ats[0] + 1;
+      const push = () => lines.push(horizontal
+        ? [{ x: from, y: line }, { x: to, y: line }]
+        : [{ x: line, y: from }, { x: line, y: to }]);
+      for (let i = 1; i < ats.length; i++) {
+        if (ats[i] === to) { to++; continue; }
+        push(); from = ats[i]; to = ats[i] + 1;
+      }
+      push();
+    }
+  };
+  run(h, true);
+  run(v, false);
+  return lines;
+}
+
+// The line a door's leaf is drawn on, in squares.
+export function doorLine(map, x, y) {
+  const pl = doorPlacement(map, x, y);
+  if (!pl) return null;
+  if (pl.edge === 'n') return [{ x, y }, { x: x + 1, y }];
+  if (pl.edge === 's') return [{ x, y: y + 1 }, { x: x + 1, y: y + 1 }];
+  if (pl.edge === 'w') return [{ x, y }, { x, y: y + 1 }];
+  if (pl.edge === 'e') return [{ x: x + 1, y }, { x: x + 1, y: y + 1 }];
+  return pl.axis === 'ew'
+    ? [{ x: x + 0.5, y }, { x: x + 0.5, y: y + 1 }]
+    : [{ x, y: y + 0.5 }, { x: x + 1, y: y + 0.5 }];
+}
+
+// { file, notes }: the file to write, and what went into it.
+export function mapToUvtt(map, { image = '', pixelsPerGrid = 70 } = {}) {
+  const m = readMap(map);
+  const floor = m.floor;
+  const h = new Set(), v = new Set();
+  for (const k of Object.keys(floor)) {
+    const [x, y] = k.split(',').map(Number);
+    const closed = (dx, dy) => !floor[cellKey(x + dx, y + dy)] || wallBetween(m, x, y, dx, dy);
+    if (closed(0, -1)) h.add(cellKey(x, y));
+    if (closed(0, 1)) h.add(cellKey(x, y + 1));
+    if (closed(-1, 0)) v.add(cellKey(x, y));
+    if (closed(1, 0)) v.add(cellKey(x + 1, y));
+  }
+  const lineOfSight = joinEdges(h, v);
+
+  const portals = [];
+  let secret = 0, viewports = 0;
+  for (const [k, d] of Object.entries(m.doors)) {
+    if (!floor[k]) continue;
+    const [x, y] = k.split(',').map(Number);
+    const line = doorLine(m, x, y);
+    if (!line) continue;
+    const [a, b] = line;
+    if (doorHidden(d) || (d.kind === 'window' && d.state !== 'open')) {
+      lineOfSight.push([a, b]);
+      if (doorHidden(d)) secret++; else viewports++;
+      continue;
+    }
+    if (d.kind === 'window') viewports++;
+    portals.push({
+      position: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 },
+      bounds: [a, b],
+      rotation: a.y === b.y ? 0 : Math.PI / 2,
+      closed: d.state !== 'open',
+      freestanding: false
+    });
+  }
+
+  const objects = [];
+  for (const [k, c] of Object.entries(m.cover)) {
+    const r = readCover(c);
+    const t = r && coverById(r.id);
+    if (!t || !t.blocksSight || !floor[k]) continue;
+    const [x, y] = k.split(',').map(Number);
+    objects.push([{ x, y }, { x: x + 1, y }, { x: x + 1, y: y + 1 }, { x, y: y + 1 }, { x, y }]);
+  }
+
+  const lights = [];
+  if (m.lighting !== 'clear') {
+    for (const room of roomsOf(m)) {
+      const lit = room.keys.filter((k) => m.light[k] === 'clear').map((k) => k.split(',').map(Number));
+      if (!lit.length) continue;
+      const cx = lit.reduce((n, p) => n + p[0], 0) / lit.length + 0.5;
+      const cy = lit.reduce((n, p) => n + p[1], 0) / lit.length + 0.5;
+      const reach = Math.max(...lit.map(([x, y]) => Math.hypot(x + 0.5 - cx, y + 0.5 - cy))) + 0.75;
+      lights.push({
+        position: { x: Math.round(cx * 100) / 100, y: Math.round(cy * 100) / 100 },
+        range: Math.min(30, Math.round(reach * 100) / 100),
+        intensity: 1, color: LIGHT_COLOUR, shadows: true
+      });
+    }
+  }
+
+  const file = {
+    format: 0.3,
+    resolution: {
+      map_origin: { x: 0, y: 0 },
+      map_size: { x: m.cols, y: m.rows },
+      pixels_per_grid: Math.max(1, Math.round(pixelsPerGrid))
+    },
+    line_of_sight: lineOfSight,
+    objects_line_of_sight: objects,
+    portals,
+    environment: { baked_lighting: false, ambient_light: AMBIENT_FOR[m.lighting] || AMBIENT_FOR.clear },
+    lights,
+    image: String(image || '').replace(/^data:[^,]*,/, '')
+  };
+  // What went out, for the GM; kept beside the file, not in it.
+  return { file, notes: { walls: lineOfSight.length, doors: portals.length, secret, viewports, lights: lights.length } };
+}
+

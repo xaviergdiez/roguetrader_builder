@@ -42,7 +42,7 @@ import { TableHandout } from './HandoutsPanel.jsx';
 import { placeOver, deckPlanMask, pictureForSketch, readSketchPicture } from './genai.js';
 import useBackdropMedia from './useBackdropMedia.js';
 import { measureMedia } from './measureMedia.js';
-import { readUvtt, uvttToMap, UVTT_METRES_PER_SQUARE } from './uvtt.js';
+import { readUvtt, uvttToMap, mapToUvtt, UVTT_METRES_PER_SQUARE } from './uvtt.js';
 import { runFrames, reveal } from './gsapcdn.js';
 import { drawDoor } from './doorart.js';
 import { wallLook, thinSides, floorRooms, roomTileTransform, noiseTile, grimeStrength } from './maplook.js';
@@ -252,6 +252,7 @@ const ICONS = {
   zoomOut: <><circle cx="11" cy="11" r="7" /><path d="M21 21l-4.5-4.5M8 11h6" /></>,
   fit: <><path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5" /></>,
   download: <><path d="M12 3v12M7 10l5 5 5-5M4 21h16" /></>,
+  vtt: <><path d="M14 3h7v7M21 3l-9 9" /><path d="M19 14v6H4V5h6" /></>,
   trash: <><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6" /></>,
   hide: <><path d="M3 3l18 18" /><path d="M10.6 6.1A9.8 9.8 0 0112 6c5 0 8.5 4 10 6-.7 1-1.8 2.3-3.2 3.4M6.5 7.3C4.2 8.8 2.6 10.9 2 12c1.5 2 5 6 10 6 1.5 0 2.8-.3 4-.9" /></>,
   show: <><path d="M2 12c1.5-2 5-6 10-6s8.5 4 10 6c-1.5 2-5 6-10 6S3.5 14 2 12z" /><circle cx="12" cy="12" r="3" /></>,
@@ -2956,6 +2957,14 @@ export default function BattleMap({
      zoomed deck, in screen pixels, that the canvas shows. Everything below is
      in map pixels; the transform does the scrolling and the zoom. */
   const paint = (ctx, frame) => {
+    /* A CLEAN PICTURE (frame.clean), for a map going to another program: the
+       deck as the table would see it with the fog lifted, and nothing of the
+       GM's laid on it (no grid, no overlays, no notes, no contacts). */
+    const clean = Boolean(frame.clean);
+    const proj = projecting || clean;
+    const tabNow = clean ? 'play' : tab;
+    const shownNow = clean ? null : shown;
+    const hoverNow = clean ? null : hover;
     const z = frame.zoom;
     const w = m.cols * px;
     const h = m.rows * px;
@@ -3172,7 +3181,7 @@ export default function BattleMap({
     }
 
     // 2. Deployment zones, under everything else.
-    if (showZones) {
+    if (showZones && !clean) {
       const zn = deploymentRows(m, 1);
       ctx.fillStyle = 'rgba(192,57,43,0.18)';
       ctx.fillRect(0, zn.hostile.y0 * px, w, (zn.hostile.y1 - zn.hostile.y0 + 1) * px);
@@ -3266,7 +3275,7 @@ export default function BattleMap({
       //     in 3, as walls.
       let anyThin = false;
       for (const _k in m.walls) { anyThin = true; break; }
-      if (anyThin && bd && (!projecting || tab === 'build')) {
+      if (anyThin && bd && (!proj || tabNow === 'build')) {
         ctx.save();
         ctx.lineCap = 'square';
         ctx.strokeStyle = 'rgba(0,229,255,0.9)'; ctx.lineWidth = Math.max(2, px * 0.07);
@@ -3427,7 +3436,7 @@ export default function BattleMap({
       // 4. The grid, for the table to count squares off. Only the lines in
       //    view: a deck 500 across has a thousand of them. Over a picture
       //    that carries its own grid, the GM may leave this one off.
-      if (!bd || bd.grid) {
+      if (!clean && (!bd || bd.grid)) {
       ctx.save();
       ctx.globalAlpha = theme.gridAlpha;
       ctx.strokeStyle = theme.grid;
@@ -3451,7 +3460,7 @@ export default function BattleMap({
         }
         return doorLooks.get(id);
       };
-      const gmEyes = !(projecting && tab !== 'build');
+      const gmEyes = !(proj && tabNow !== 'build');
       each(m.doors, (cx, cy, door) => {
         const lk = doorLook(cx, cy);
         const hatchTok = door.kind === 'hatch' ? tokenAt('door', 'hatch', door.state, cx, cy) : null;
@@ -3514,7 +3523,7 @@ export default function BattleMap({
       // 6. The crawlways, while the deck is being built: a dashed line from
       //    each vent to the one it leads to. In play the party finds out by
       //    going in.
-      if (tab === 'build' && ductLines.length) {
+      if (tabNow === 'build' && ductLines.length) {
         ctx.save();
         ctx.setLineDash([px * 0.2, px * 0.15]);
         ctx.strokeStyle = 'rgba(149,165,166,0.8)';
@@ -3531,7 +3540,7 @@ export default function BattleMap({
       // 6a. Where the party starts: the GM's own note on the deck, never on the
       //     projector. While the starting-room tool is in hand the whole room
       //     is tinted, so it is clear what a click would choose.
-      if (m.start && !projecting) {
+      if (m.start && !proj) {
         if (mode === 'start') {
           ctx.fillStyle = 'rgba(243,201,110,0.16)';
           for (const c of startCells) ctx.fillRect(c.x * px, c.y * px, px, px);
@@ -3559,14 +3568,14 @@ export default function BattleMap({
       //     is dimmed rather than blacked, because the GM is the one building
       //     the deck and reaching for the next square to reveal, and a tool you
       //     cannot see to aim is no tool.
-      if (shown) {
+      if (shownNow) {
         // What is DRAWN is what they have seen and can still reach through
         // open doors, so shutting a bulkhead takes the room beyond it off the
         // board without forgetting it was ever found.
-        ctx.fillStyle = projecting ? 'rgb(3,4,6)' : 'rgba(3,4,6,0.82)';
+        ctx.fillStyle = proj ? 'rgb(3,4,6)' : 'rgba(3,4,6,0.82)';
         for (let x = c0; x <= c1; x++) {
           for (let y = r0; y <= r1; y++) {
-            if (!shown[x + ',' + y]) ctx.fillRect(x * px, y * px, px, px);
+            if (!shownNow[x + ',' + y]) ctx.fillRect(x * px, y * px, px, px);
           }
         }
         /* A soft edge, drawn into the SEEN side only: where a room the party
@@ -3577,13 +3586,13 @@ export default function BattleMap({
         {
           const FOG_BANDS = [0.55, 0.36, 0.2, 0.08];
           const fw = (px * 0.5) / FOG_BANDS.length;
-          const base = projecting ? 1 : 0.82;
+          const base = proj ? 1 : 0.82;
           for (let x = c0; x <= c1; x++) {
             for (let y = r0; y <= r1; y++) {
-              if (!shown[x + ',' + y] || !m.floor[x + ',' + y]) continue;
+              if (!shownNow[x + ',' + y] || !m.floor[x + ',' + y]) continue;
               for (const [dx, dy] of [[0, -1], [1, 0], [0, 1], [-1, 0]]) {
                 const nk = (x + dx) + ',' + (y + dy);
-                if (shown[nk] || !m.floor[nk]) continue;
+                if (shownNow[nk] || !m.floor[nk]) continue;
                 for (let i = 0; i < FOG_BANDS.length; i++) {
                   ctx.fillStyle = `rgba(3,4,6,${(FOG_BANDS[i] * base).toFixed(3)})`;
                   const off = i * fw;
@@ -3611,7 +3620,7 @@ export default function BattleMap({
           for (let x = c0; x <= c1; x++) {
             for (let y = r0; y <= r1; y++) {
               const k = x + ',' + y;
-              if (shown[k] || !m.mapped[k] || !m.floor[k]) continue;
+              if (shownNow[k] || !m.mapped[k] || !m.floor[k]) continue;
               const x0 = x * px, y0 = y * px;
               ctx.fillStyle = 'rgba(20,60,90,0.28)';
               ctx.fillRect(x0, y0, px, px);
@@ -3631,7 +3640,7 @@ export default function BattleMap({
 
       // 6b2. Trigger zones: the GM's own, over their dimmed fog. Never on the
       //      table's screen while it is being played.
-      if (m.triggers.length && (!projecting || tab === 'build')) {
+      if (m.triggers.length && (!proj || tabNow === 'build')) {
         ctx.save();
         for (const t of m.triggers) {
           const on = mode === 'trigger' && t.id === trigId;
@@ -3670,13 +3679,13 @@ export default function BattleMap({
     //      The map's own window is the GM's while its Build tab is open, as
     //      it is for trigger zones: that is where the deck is being made.
     {
-      const tableView = projecting && tab !== 'build';
+      const tableView = proj && tabNow !== 'build';
       const list = tableView ? areasForTable(m.areas) : m.areas;
       if (list.length) {
         ctx.save();
         const rgbaOf = (hex, a) => `rgba(${parseInt(hex.slice(1, 3), 16)},${parseInt(hex.slice(3, 5), 16)},${parseInt(hex.slice(5, 7), 16)},${a})`;
         for (const a of list) {
-          const cells = tableView && shown ? a.cells.filter((k) => shown[k]) : a.cells;
+          const cells = tableView && shownNow ? a.cells.filter((k) => shownNow[k]) : a.cells;
           const pts = cells.map(parseKey).filter((c) => c && c.x >= c0 && c.x <= c1 && c.y >= r0 && c.y <= r1);
           if (!pts.length) continue;
           const col = areaColour(a.colour);
@@ -3720,7 +3729,7 @@ export default function BattleMap({
     //      room outlined and named, each passage dotted along the squares it
     //      was drawn through, a lock as a red bar), then the strokes
     //      themselves over it, then the stroke being drawn.
-    if (mode === 'sketch' && (!projecting || tab === 'build')) {
+    if (mode === 'sketch' && (!proj || tabNow === 'build')) {
       ctx.save();
       if (sketchPic && sketchPic.show) {
         const { x, y, across } = sketchPic.place;
@@ -3811,7 +3820,7 @@ export default function BattleMap({
 
     // 6b5. Handouts on the map: a small seal on each thing a mission has tied
     //      one to, for the GM, never on the table's screen while it is played.
-    if (!projecting || tab === 'build') {
+    if (!proj || tabNow === 'build') {
       ctx.save();
       const r = Math.max(4, px * 0.15);
       for (const at of Object.keys(mapHandouts)) {
@@ -3832,6 +3841,8 @@ export default function BattleMap({
       ctx.restore();
     }
 
+    if (clean) { ctx.restore(); return; }
+
     // 6c. Contacts. The fight is played with miniatures, so these are not
     //     models on a board — they are what the GM knows and the auspex
     //     leaks. A ping is drawn OVER the fog on purpose: that is the whole
@@ -3840,7 +3851,7 @@ export default function BattleMap({
       const mx = cx * px + px / 2, my = cy * px + px / 2;
       if (c.state === 'hidden') {
         // Never on the projector: the GM's note to themselves.
-        if (projecting) return;
+        if (proj) return;
         ctx.save();
         ctx.setLineDash([3, 3]);
         ctx.strokeStyle = 'rgba(220,120,120,0.55)';
@@ -3877,7 +3888,7 @@ export default function BattleMap({
       ctx.fillText(c.name.slice(0, 2).toUpperCase(), mx, my + px * 0.09);
     });
 
-    // 7. THE OVERLAYS — the reason this is worth projecting at all.
+    // 7. THE OVERLAYS — the reason this is worth proj at all.
     if (overlay) {
       const ox = origin.x * px + px / 2, oy = origin.y * px + px / 2;
 
@@ -3903,7 +3914,7 @@ export default function BattleMap({
       fill(overlay.blast, 'rgba(231,76,60,0.12)');
       fill(overlay.burst, 'rgba(255,120,40,0.14)');
 
-      const target = aim || hover;
+      const target = aim || hoverNow;
       const inSquares = (metres) => (metres / (m.metresPerSquare || 1)) * px;
 
       if (overlay.aura.length) {
@@ -3962,7 +3973,7 @@ export default function BattleMap({
         ctx.strokeStyle = 'rgba(255,90,60,0.95)';
         ctx.lineWidth = Math.max(2, px * 0.08);
         const ringAt = (c) => { ctx.beginPath(); ctx.arc(c.x * px + px / 2, c.y * px + px / 2, px * 0.47, 0, Math.PI * 2); ctx.stroke(); };
-        for (const c of caught.contacts) if (c.state !== 'hidden' || !projecting) ringAt(c);
+        for (const c of caught.contacts) if (c.state !== 'hidden' || !proj) ringAt(c);
         for (const c of caught.targets) ringAt(c);
         for (const c of caught.volatile) ringAt(c);
         ctx.restore();
@@ -4037,16 +4048,16 @@ export default function BattleMap({
     }
 
     // 8. The stamp preview, so a 1x5 corridor shows where it will land.
-    if (hover && mode === 'stamp') {
+    if (hoverNow && mode === 'stamp') {
       ctx.fillStyle = 'rgba(0,229,255,0.3)';
       ctx.strokeStyle = '#00e5ff';
       ctx.lineWidth = 2;
-      for (const c of stampCells(tileId, hover, rotation, m)) {
+      for (const c of stampCells(tileId, hoverNow, rotation, m)) {
         ctx.fillRect(c.x * px, c.y * px, px, px);
         ctx.strokeRect(c.x * px, c.y * px, px, px);
       }
-    } else if (hover && (mode === 'paint' || mode === 'erase' || mode === 'ground')) {
-      fill(brushCells(hover, brush, m),
+    } else if (hoverNow && (mode === 'paint' || mode === 'erase' || mode === 'ground')) {
+      fill(brushCells(hoverNow, brush, m),
         mode === 'erase' ? 'rgba(231,76,60,0.4)'
           // Terrain lays down rather than builds, so it gets its own colour:
           // a green brush would read as "this adds deck".
@@ -4063,14 +4074,14 @@ export default function BattleMap({
       else { ctx.moveTo(e.x * px, (e.y + 1) * px); ctx.lineTo((e.x + 1) * px, (e.y + 1) * px); }
       ctx.stroke();
       ctx.restore();
-    } else if (hover && mode === 'obscure') {
-      fill(brushCells(hover, brush, m), 'rgba(95,159,85,0.45)');
-    } else if (hover && mode === 'light' && lightScope === 'brush') {
-      fill(onDeck(m, brushCells(hover, brush, m)), 'rgba(255,226,150,0.3)');
-    } else if (hover && mode === 'noise' && !projecting) {
+    } else if (hoverNow && mode === 'obscure') {
+      fill(brushCells(hoverNow, brush, m), 'rgba(95,159,85,0.45)');
+    } else if (hoverNow && mode === 'light' && lightScope === 'brush') {
+      fill(onDeck(m, brushCells(hoverNow, brush, m)), 'rgba(255,226,150,0.3)');
+    } else if (hoverNow && mode === 'noise' && !proj) {
       // How far this sound carries, as the GM lines it up.
       const n = noiseById(noiseKind);
-      if (n) fill(areaCells(m, hover, n.radiusM), 'rgba(255,200,60,0.16)');
+      if (n) fill(areaCells(m, hoverNow, n.radiusM), 'rgba(255,200,60,0.16)');
     }
 
     // 8b. The picture being placed: its edge, and the corner that sizes it.
@@ -4960,6 +4971,32 @@ export default function BattleMap({
     el.click();
   };
 
+  /* THE DECK FOR ANOTHER PROGRAM (uvtt.js): Foundry, Owlbear Rodeo, Roll20's
+     importers and the rest read the Universal VTT file Dungeondraft writes.
+     The picture is drawn clean (no grid, no fog, nothing of the GM's) at a
+     whole number of pixels to the square, kept under 8000 across, so the
+     file's grid lands exactly on the picture's. */
+  const exportUvtt = () => {
+    const doc = (win || window).document;
+    const ppg = Math.max(8, Math.floor(Math.min(px, 8000 / Math.max(m.cols, m.rows))));
+    const scale = ppg / px;
+    const c = doc.createElement('canvas');
+    c.width = m.cols * ppg;
+    c.height = m.rows * ppg;
+    paint(c.getContext('2d'), { left: 0, top: 0, width: c.width, height: c.height, zoom: scale, clean: true });
+    const { file, notes } = mapToUvtt(m, { image: c.toDataURL('image/png'), pixelsPerGrid: ppg });
+    const view = doc.defaultView || window;
+    const url = view.URL.createObjectURL(new view.Blob([JSON.stringify(file)], { type: 'application/json' }));
+    const el = doc.createElement('a');
+    el.download = `boarding-map-${m.theme}.dd2vtt`;
+    el.href = url;
+    el.click();
+    view.setTimeout(() => view.URL.revokeObjectURL(url), 2000);
+    const bits = [`${notes.walls} wall${notes.walls === 1 ? '' : 's'}`, `${notes.doors} door${notes.doors === 1 ? '' : 's'}`];
+    if (notes.lights) bits.push(`${notes.lights} light${notes.lights === 1 ? '' : 's'}`);
+    setPicNote(`Exported for other programs: ${bits.join(', ')}.${notes.secret ? ` ${notes.secret} unfound secret door${notes.secret === 1 ? ' went' : 's went'} out as wall.` : ''}`);
+  };
+
   /* ---- the right-click menu ----
      The toolbar can be hidden for a clean map, and the map is then all there
      is on the glass. A right click brings up the tools and what they need
@@ -5553,6 +5590,7 @@ export default function BattleMap({
 
         <div className="rt-bm-group" role="group" aria-label="Deck">
           <IconButton icon="download" label="Export the deck as a PNG" onClick={exportPng} />
+          <IconButton icon="vtt" label="Export for Foundry, Owlbear and other VTTs (.dd2vtt: picture, walls, doors, lights)" onClick={exportUvtt} />
           <IconButton icon="trash" label="Clear the deck" onClick={clearAll} />
         </div>
 
@@ -5593,6 +5631,13 @@ export default function BattleMap({
               accept=".dd2vtt,.uvtt,.df2vtt,.json,application/json"
               onChange={(e) => { const f = e.target.files && e.target.files[0]; e.target.value = ''; importMapFile(f); }} />
             <span className="rt-bm-hint">.dd2vtt, .uvtt or .df2vtt {'\u2014'} DungeonFog and Arkenforge export the same.</span>
+          </div>
+          <div className="rt-bm-bar">
+            <button type="button" className="rt-btn ghost" onClick={exportUvtt}
+              title="The deck as a Universal VTT file: the picture, its walls, its doors and its lights">
+              Export this deck for Foundry or Owlbear{'\u2026'}
+            </button>
+            <span className="rt-bm-hint">A .dd2vtt file. Viewports go out as doors, unfound secret doors as wall.</span>
           </div>
           {!m.backdrop ? (
             <div className="rt-bm-bar">

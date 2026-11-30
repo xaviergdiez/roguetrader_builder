@@ -384,6 +384,10 @@ export const EMPTY_MAP = {
      crawl with miniatures has always gone. 'sight': only what the party can
      see from where it stands, past walls, shut doors and the dark. */
   sight: 'rooms',
+  /* How the hull wall is DRAWN round the deck (maplook.js shapeLoop):
+     'square' along the squares, 'chamfer' with the outer corners cut,
+     'organic' as worn rock. Drawing only: every rule stays on the squares. */
+  outline: 'square',
   markers: {},          // { 'x,y': { type, label } } — scenery
   // Fog of war. `explored` is what the party has seen; `fog` is whether the
   // map is drawn with it. The two are separate so turning fog off to check
@@ -1044,6 +1048,7 @@ export function readMap(m) {
     lighting: lightingById(src.lighting).id,
     showDark: Boolean(src.showDark),
     sight: src.sight === 'sight' ? 'sight' : 'rooms',
+    outline: ['chamfer', 'organic'].includes(src.outline) ? src.outline : 'square',
     /* Only ever an image data URL, and bounded. It rides along in the saved
        deck, so an oversized one would quietly bloat every read and write of
        the GM's library; and a non-data URL here would let a saved document

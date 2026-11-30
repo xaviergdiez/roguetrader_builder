@@ -2,8 +2,7 @@ import assert from 'node:assert/strict';
 import { MAP_THEMES, WALL_EAST, WALL_SOUTH } from './battlemap.js';
 import {
   STEEL, WALL_LOOKS, wallLook, wallLookFromFloor, parseHex, thinSides, floorRooms,
-  roomTileTransform, noiseTile, grimeStrength, hash32,
-} from './maplook.js';
+  roomTileTransform, noiseTile, grimeStrength, hash32, floorLoops, shapeLoop, deckOutline, CHAMFER_CUT, ORGANIC_REACH } from './maplook.js';
 
 // Every built-in ground has a wall of its own, and every wall colour is a colour.
 for (const t of MAP_THEMES) {
@@ -72,5 +71,58 @@ assert.deepEqual(noiseTile(16, 4, 7), noiseTile(16, 4, 7), 'seeded');
 // Clean grounds get less grime than dirty ones.
 assert.ok(grimeStrength({ wash: 0.14 }) < grimeStrength({ wash: 0.25 }));
 assert.equal(typeof hash32('x'), 'number');
+
+/* ---- the shape of the hull ---- */
+{
+  const sq = (cells) => Object.fromEntries(cells.map(([x, y]) => [x + ',' + y, true]));
+  const box = (x0, y0, w, h) => { const c = []; for (let x = x0; x < x0 + w; x++) for (let y = y0; y < y0 + h; y++) c.push([x, y]); return c; };
+  // A 3x3 room is one loop of four corners, clockwise on screen.
+  const room = floorLoops(sq(box(1, 1, 3, 3)));
+  assert.equal(room.length, 1);
+  assert.deepEqual(room[0].map((p) => [p.x, p.y]).sort(), [[1, 1], [1, 4], [4, 1], [4, 4]].sort());
+  // Two rooms apart are two loops; two touching only at a corner, too.
+  assert.equal(floorLoops(sq([...box(0, 0, 2, 2), ...box(5, 0, 2, 2)])).length, 2);
+  assert.equal(floorLoops(sq([[0, 0], [1, 1]])).length, 2, 'a corner touch is not a join');
+  // A room round a pillar of void: an outer loop and an inner one.
+  const ring = box(0, 0, 3, 3).filter(([x, y]) => !(x === 1 && y === 1));
+  assert.equal(floorLoops(sq(ring)).length, 2);
+  // An L: six corners.
+  assert.equal(floorLoops(sq([...box(0, 0, 3, 1), ...box(0, 1, 1, 2)]))[0].length, 6);
+
+  // Chamfered: each of the four outer corners becomes two points, CHAMFER_CUT back.
+  const ch = shapeLoop(room[0], 'chamfer');
+  assert.equal(ch.length, 8);
+  for (const p of ch) {
+    const nearCorner = [[1, 1], [1, 4], [4, 1], [4, 4]].some(([x, y]) => Math.abs(Math.hypot(p.x - x, p.y - y) - CHAMFER_CUT) < 1e-9);
+    assert.ok(nearCorner, 'every point is a cut back from a corner');
+  }
+  // An inner corner is left square: the L keeps one corner point as it was.
+  const L = floorLoops(sq([...box(0, 0, 3, 1), ...box(0, 1, 1, 2)]))[0];
+  const lc = shapeLoop(L, 'chamfer');
+  assert.equal(lc.length, 11, 'five outer corners cut, the inner one kept');
+  assert.ok(lc.some((p) => p.x === 1 && p.y === 1));
+  // A one-square stub is cut at most halfway along each side.
+  const stub = shapeLoop(floorLoops(sq([[0, 0]]))[0], 'chamfer');
+  for (const p of stub) assert.ok(p.x >= 0 && p.x <= 1 && p.y >= 0 && p.y <= 1);
+
+  // Rock: inside the squares, never further in than its reach, and the same
+  // every time it is asked.
+  const rock = shapeLoop(room[0], 'organic', 'seed');
+  assert.ok(rock.length > 40, 'a worn line, not a polygon of corners');
+  for (const p of rock) {
+    assert.ok(p.x >= 1 - 1e-9 && p.x <= 4 + 1e-9 && p.y >= 1 - 1e-9 && p.y <= 4 + 1e-9, 'never out past the squares');
+    const inFrom = Math.min(p.x - 1, 4 - p.x, p.y - 1, 4 - p.y);
+    assert.ok(inFrom <= 0.5 + ORGANIC_REACH, 'never far into the room');
+  }
+  assert.deepEqual(shapeLoop(room[0], 'organic', 'seed'), rock);
+  assert.notDeepEqual(shapeLoop(room[0], 'organic', 'other'), rock);
+  assert.deepEqual(shapeLoop(room[0], 'square'), room[0]);
+
+  // Remembered by the floor it was traced from.
+  const fl = sq(box(0, 0, 4, 4));
+  assert.equal(deckOutline(fl, 'chamfer'), deckOutline(fl, 'chamfer'));
+  assert.notEqual(deckOutline(fl, 'chamfer'), deckOutline(fl, 'organic'));
+  assert.deepEqual(deckOutline(null, 'chamfer'), []);
+}
 
 console.log('maplook: ok');

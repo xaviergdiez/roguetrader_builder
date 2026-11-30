@@ -45,7 +45,7 @@ import { measureMedia } from './measureMedia.js';
 import { readUvtt, uvttToMap, mapToUvtt, UVTT_METRES_PER_SQUARE } from './uvtt.js';
 import { runFrames, reveal } from './gsapcdn.js';
 import { drawDoor } from './doorart.js';
-import { wallLook, thinSides, floorRooms, roomTileTransform, noiseTile, grimeStrength } from './maplook.js';
+import { wallLook, thinSides, floorRooms, roomTileTransform, noiseTile, grimeStrength, deckOutline } from './maplook.js';
 import {
   TRIGGER_WHEN, TRIGGER_DOORS, newTrigger, triggerById, triggerAt, paintTrigger, updateTrigger, rearmAll, anyArmed
 } from './triggers.js';
@@ -555,6 +555,27 @@ function drawLampFixture(ctx, x0, y0, px, mk) {
   }
   ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2); ctx.fill();
   ctx.restore();
+}
+
+/* The shaped hull as canvas paths, built once per outline and square size:
+   a big cave's worn edge is hundreds of thousands of points, too many to
+   walk sixty times a second. */
+const OUTLINE_PATHS = new WeakMap();
+function outlinePaths(outline, px) {
+  const hit = OUTLINE_PATHS.get(outline);
+  if (hit && hit.px === px) return hit.paths;
+  const squares = new Path2D(), shaped = new Path2D();
+  const trace = (path, pts) => {
+    pts.forEach((p, i) => (i ? path.lineTo(p.x * px, p.y * px) : path.moveTo(p.x * px, p.y * px)));
+    path.closePath();
+  };
+  for (const o of outline) { trace(squares, o.loop); trace(shaped, o.shaped); }
+  const mass = new Path2D();
+  mass.addPath(squares);
+  mass.addPath(shaped);
+  const paths = { squares, shaped, mass };
+  OUTLINE_PATHS.set(outline, { px, paths });
+  return paths;
 }
 
 /* How dark the deck's own light is drawn, when the GM asks for it to be
@@ -3206,11 +3227,13 @@ export default function BattleMap({
         const deep = px * 0.6, shallow = px * 0.3;
         const castN = shade(deep, 0.62), castW = shade(deep, 0.52), softS = shade(shallow, 0.3), softE = shade(shallow, 0.26);
         const hull = Math.max(4, Math.floor(px * 0.22)), part = Math.max(3, Math.floor(px * 0.13));
+        // A shaped hull (3c) throws its own shadow; only partitions are shaded here then.
+        const shapedHere = m.outline !== 'square' && !bd;
         for (let i = 0; i < floorXY.length; i += 2) {
           const cx = floorXY[i], cy = floorXY[i + 1];
-          const mask = wallMask(m.floor, cx, cy, m);
-          if (!mask) continue;
           const thin = thinSides(m.walls, cx, cy);
+          const mask = shapedHere ? wallMask(m.floor, cx, cy, m) & thin : wallMask(m.floor, cx, cy, m);
+          if (!mask) continue;
           const tk = (bit) => (thin & bit ? part : hull);
           const x0 = cx * px, y0 = cy * px;
           const band = (gradient, tx, ty, rot, len, depth) => {
@@ -3262,15 +3285,18 @@ export default function BattleMap({
         if (!looks.has(id)) looks.set(id, wallLook(resolveTheme(id, customThemes) || theme));
         return looks.get(id);
       };
+      // With a shaped hull (3c), the squares draw only their partitions.
+      const shapedHull = m.outline !== 'square' && !bd;
       each(m.floor, (cx, cy) => {
         // A picture shows its own walls.
         if (bd && underPic(cx, cy)) return;
         const x0 = cx * px, y0 = cy * px;
-        const mask = wallMask(m.floor, cx, cy, m);
+        const thin = thinSides(m.walls, cx, cy);
+        if (shapedHull && !thin) return;
+        const mask = shapedHull ? wallMask(m.floor, cx, cy, m) & thin : wallMask(m.floor, cx, cy, m);
         const pil = [[-1, -1], [1, -1], [-1, 1], [1, 1]].filter(([dx, dy]) => cornerPillar(m.floor, cx, cy, dx, dy, m));
         if (!mask && !pil.length) return;
         const look = lookAt(cx, cy);
-        const thin = thinSides(m.walls, cx, cy);
         const tN = thin & 1 ? partThick : hullThick, tE = thin & 2 ? partThick : hullThick;
         const tS = thin & 4 ? partThick : hullThick, tW = thin & 8 ? partThick : hullThick;
         // The body.
@@ -3318,6 +3344,62 @@ export default function BattleMap({
         if (mask & WALL_E) ctx.fillRect(x0 + px - tE / 2 - trim / 2, y0 + h0, trim, px - h0 - h1);
         ctx.globalAlpha = 1;
       });
+
+      /* 3c. A SHAPED HULL (maplook.js deckOutline): the wall drawn along the
+         deck's outline with its outer corners cut, or worn into rock, rather
+         than square by square. What lies between the squares' edge and the
+         shaped line is void, as off the deck; a band of wall runs inside the line, lit from
+         the top left so it throws its shadow onto the floor below and right
+         of it, with the ground's accent down its middle. Clipped to the deck,
+         so it never reaches into the void. */
+      if (shapedHull) {
+        const outline = deckOutline(m.floor, m.outline, m.theme);
+        const look = lookAt(...(() => { const f = outline[0] && outline[0].loop[0]; return f ? [f.x, f.y] : [0, 0]; })());
+        const band = m.outline === 'organic' ? Math.max(3, Math.floor(px * 0.15)) : hullThick;
+        const trim = Math.max(1, px * 0.03);
+        const { squares, shaped, mass } = outlinePaths(outline, px);
+        ctx.save();
+        // Outside the shaped line is void, as off the deck: the corner is cut.
+        ctx.fillStyle = '#05070a';
+        ctx.fill(mass, 'evenodd');
+        ctx.clip(squares, 'evenodd');
+        ctx.lineJoin = 'round';
+        // The shadow it throws: wide soft strokes, nudged down and right
+        // so the walls to the north and west throw more than the others.
+        // Drawn far off the canvas with only its blurred shadow brought back,
+        // so what lands is a soft shadow and not the stroke itself. (Shadow
+        // offsets are in screen pixels, untouched by the zoom.)
+        ctx.save();
+        const away = 100000;
+        ctx.translate(-away / z, 0);
+        ctx.shadowColor = 'rgba(0,0,0,0.6)';
+        ctx.shadowBlur = px * 0.35 * z;
+        ctx.shadowOffsetX = away + px * 0.05 * z;
+        ctx.shadowOffsetY = px * 0.08 * z;
+        ctx.strokeStyle = '#000';
+        ctx.lineWidth = band * 2 + px * 0.35;
+        ctx.stroke(shaped);
+        ctx.restore();
+        ctx.strokeStyle = look.dark;
+        ctx.lineWidth = band * 2;
+        ctx.stroke(shaped);
+        ctx.strokeStyle = look.wall;
+        ctx.lineWidth = Math.max(1, band * 2 - edge * 2);
+        ctx.stroke(shaped);
+        ctx.globalAlpha = 0.55;
+        ctx.strokeStyle = theme.accent;
+        ctx.lineWidth = band + trim;
+        ctx.stroke(shaped);
+        ctx.globalAlpha = 1;
+        ctx.strokeStyle = look.wall;
+        ctx.lineWidth = Math.max(1, band - trim);
+        ctx.stroke(shaped);
+        // The lit lip along its outer edge.
+        ctx.strokeStyle = look.light;
+        ctx.lineWidth = edge * 2;
+        ctx.stroke(shaped);
+        ctx.restore();
+      }
 
       // 3a. Thin walls over a picture: the picture shows its own walls, so
       //     the table's screen leaves these out and the GM's own shows them as
@@ -4724,6 +4806,8 @@ export default function BattleMap({
     patch({
       floor: d.floor, doors: d.doors, markers: d.markers, hazards: d.hazards, start: d.start,
       cover: {}, contacts: {}, explored: {}, viewpoint: null, walls: d.walls,
+      // Caves are drawn as rock; built rooms keep whatever wall the GM chose.
+      ...(sketch.layout === 'caverns' ? { outline: 'organic' } : m.outline === 'organic' ? { outline: 'square' } : {}),
       ...grounded,
       sketch: { ...sketch, seed }
     });
@@ -4873,7 +4957,8 @@ export default function BattleMap({
       // longer exist. Left behind, a crate sits in the void and a contact
       // pings from inside a wall.
       cover: {}, hazards: {}, markers: {}, contacts: {},
-      explored: {}, viewpoint: null
+      explored: {}, viewpoint: null,
+      ...(genStyle === 'caverns' ? { outline: 'organic' } : m.outline === 'organic' ? { outline: 'square' } : {})
     });
     originRef.current = null; measureRef.current = null;
     setMeasureFrom(null); setMeasureTo(null); setOrigin(null); setAim(null);
@@ -6264,6 +6349,14 @@ export default function BattleMap({
               <select value={m.lighting} onChange={(e) => patch({ lighting: e.target.value })}
                 title="Shooting in poor light carries a penalty to hit (Rogue Trader pp.248-249)">
                 {LIGHTING_PRESETS.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+              </select>
+            </label>
+            <label className="rt-bm-num" title="How the hull wall is drawn round the deck. Drawing only: movement, sight and cover stay on the squares.">
+              <span>Walls</span>
+              <select value={m.outline} onChange={(e) => patch({ outline: e.target.value })}>
+                <option value="square">Square</option>
+                <option value="chamfer">Cut corners</option>
+                <option value="organic">Rough rock</option>
               </select>
             </label>
             <label className="rt-bm-num" title="Shade the deck by its own light, with the lamps and the squares painted lit cut out of the shade. Off, the light is for the dice only.">

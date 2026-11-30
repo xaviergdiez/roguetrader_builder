@@ -225,3 +225,174 @@ export function grimeStrength(theme) {
   // point is to break the repeat, not to dim the deck.
   return Math.max(0.06, Math.min(0.14, wash * 0.5));
 }
+
+/* ------------------------------ the shape of the hull ------------------------------
+
+   A deck is squares, and its outline is stepped at every corner. That is
+   right for a ship's compartments and wrong for a cave. So the outline the
+   hull wall is DRAWN along can be shaped, while every rule (movement, sight,
+   cover, the fog) stays on the squares:
+
+     'square'   as it always was
+     'chamfer'  every outer corner cut at 45 degrees, as a ship's plating is
+     'organic'  rock: the edge wanders inward by a little, never outward past
+                the squares, and the corners are worn round
+
+   The shaped line only ever moves INTO the deck, never out past its squares,
+   so the floor under it is always there to cut back to, and nothing drawn
+   claims a square that is not deck. (At an inner corner the smoothing may
+   lean a hair into the void; that sliver is drawn as wall.)
+
+   floorLoops traces the outline: every edge between deck and not-deck, joined
+   into closed loops with the deck on the RIGHT of the direction of travel
+   (screen coordinates, y down). An island room is one loop; a room round a
+   pillar of void is two, the inner one running the other way. Where two
+   squares touch only at a corner, the trace turns right, so they stay two
+   loops rather than one figure of eight.
+
+   floor: { 'x,y': true }. Loops are arrays of corner points {x, y}, in
+   squares, with the points along straight runs left out. */
+export function floorLoops(floor) {
+  // Corners keyed by number, not by text: a big cave has a hundred thousand.
+  const key = (x, y) => (y + 2) * 1048576 + (x + 2);
+  const out = new Map();     // a start corner -> edges leaving it
+  const add = (ax, ay, bx, by) => {
+    const k = key(ax, ay);
+    const list = out.get(k);
+    const e = { ax, ay, bx, by, used: false };
+    if (list) list.push(e); else out.set(k, [e]);
+  };
+  for (const k of Object.keys(floor)) {
+    if (!floor[k]) continue;
+    const [x, y] = k.split(',').map(Number);
+    const has = (dx, dy) => Boolean(floor[(x + dx) + ',' + (y + dy)]);
+    // Clockwise round the square on screen, so the square is on the right.
+    if (!has(0, -1)) add(x, y, x + 1, y);
+    if (!has(1, 0)) add(x + 1, y, x + 1, y + 1);
+    if (!has(0, 1)) add(x + 1, y + 1, x, y + 1);
+    if (!has(-1, 0)) add(x, y + 1, x, y);
+  }
+  const loops = [];
+  for (const list of out.values()) {
+    for (const first of list) {
+      if (first.used) continue;
+      const pts = [];
+      let e = first;
+      while (e && !e.used) {
+        e.used = true;
+        pts.push({ x: e.ax, y: e.ay });
+        const dx = e.bx - e.ax, dy = e.by - e.ay;
+        // Right first, then straight on, then left.
+        let best = null, bestRank = 9;
+        for (const n of out.get(key(e.bx, e.by)) || []) {
+          if (n.used) continue;
+          const cross = dx * (n.by - n.ay) - dy * (n.bx - n.ax);
+          const rank = cross > 0 ? 0 : cross === 0 ? 1 : 2;
+          if (rank < bestRank) { best = n; bestRank = rank; }
+        }
+        e = best;
+      }
+      // Only the corners: drop a point where the line runs straight through.
+      const n = pts.length;
+      const corners = pts.filter((p, i) => {
+        const a = pts[(i - 1 + n) % n], b = pts[(i + 1) % n];
+        return (p.x - a.x) * (b.y - p.y) - (p.y - a.y) * (b.x - p.x) !== 0;
+      });
+      if (corners.length >= 3) loops.push(corners);
+    }
+  }
+  return loops;
+}
+
+// Smooth value noise on the plane, 0..1, the same at the same point however
+// it is reached: two rooms sharing nothing still agree about a corner.
+const SEED_NUM = new Map();
+function noise2(x, y, seed) {
+  let sn = SEED_NUM.get(seed);
+  if (sn === undefined) { sn = hash32(seed) | 0; SEED_NUM.set(seed, sn); }
+  const xi = Math.floor(x), yi = Math.floor(y);
+  const fx = x - xi, fy = y - yi;
+  const sx = fx * fx * (3 - 2 * fx), sy = fy * fy * (3 - 2 * fy);
+  const v = (i, j) => {
+    let h = (Math.imul(i, 374761393) + Math.imul(j, 668265263) + sn) | 0;
+    h = Math.imul(h ^ (h >>> 13), 1274126177);
+    h ^= h >>> 16;
+    return (h >>> 0) / 4294967295;
+  };
+  const a = v(xi, yi), b = v(xi + 1, yi), c = v(xi, yi + 1), d = v(xi + 1, yi + 1);
+  return (a * (1 - sx) + b * sx) * (1 - sy) + (c * (1 - sx) + d * sx) * sy;
+}
+
+// Is the corner at b, coming from a and going to c, an outer one? With the
+// deck on the right, a right turn is.
+const convexAt = (a, b, c) => (b.x - a.x) * (c.y - b.y) - (b.y - a.y) * (c.x - b.x) > 0;
+
+export const OUTLINE_STYLES = ['square', 'chamfer', 'organic'];
+export const CHAMFER_CUT = 0.35;      // squares cut off each outer corner
+export const ORGANIC_REACH = 0.2;     // how far rock wanders in from the squares
+const ORGANIC_ROUND = 0.45;
+const ORGANIC_STEP = 0.25;
+
+/* One loop, shaped. Returns points in squares, in the same order. */
+export function shapeLoop(loop, style, seed = 'rock') {
+  const n = loop.length;
+  if (style !== 'chamfer' && style !== 'organic') return loop.slice();
+  const cut = style === 'chamfer' ? CHAMFER_CUT : ORGANIC_ROUND;
+  // Outer corners cut: the corner replaced by a point back along each side.
+  const cutPts = [];
+  for (let i = 0; i < n; i++) {
+    const a = loop[(i - 1 + n) % n], b = loop[i], c = loop[(i + 1) % n];
+    if (!convexAt(a, b, c)) { cutPts.push({ x: b.x, y: b.y, corner: true }); continue; }
+    const la = Math.hypot(b.x - a.x, b.y - a.y), lc = Math.hypot(c.x - b.x, c.y - b.y);
+    // Never more than a third of a side, so a one-square stub keeps a flat
+    // end rather than coming to a point (and two cuts never cross).
+    const ka = Math.min(cut, la / 3), kc = Math.min(cut, lc / 3);
+    cutPts.push({ x: b.x + ((a.x - b.x) / la) * ka, y: b.y + ((a.y - b.y) / la) * ka });
+    cutPts.push({ x: b.x + ((c.x - b.x) / lc) * kc, y: b.y + ((c.y - b.y) / lc) * kc });
+  }
+  if (style === 'chamfer') return cutPts.map(({ x, y }) => ({ x, y }));
+
+  // Rock: walk the cut outline in short steps, push each step in along the
+  // side's inward normal by a wandering amount, then wear it smooth.
+  const dense = [];
+  const m = cutPts.length;
+  for (let i = 0; i < m; i++) {
+    const a = cutPts[i], b = cutPts[(i + 1) % m];
+    const len = Math.hypot(b.x - a.x, b.y - a.y);
+    if (len === 0) continue;
+    const ux = (b.x - a.x) / len, uy = (b.y - a.y) / len;
+    // The deck is on the right: in screen coordinates that is (-uy, ux).
+    const nx = -uy, ny = ux;
+    const steps = Math.max(1, Math.round(len / ORGANIC_STEP));
+    for (let s = 0; s < steps; s++) {
+      const t = (s / steps) * len;
+      const px = a.x + ux * t, py = a.y + uy * t;
+      const d = ORGANIC_REACH * (0.65 * noise2(px * 1.3, py * 1.3, seed) + 0.35 * noise2(px * 3.1, py * 3.1, seed + '2'));
+      dense.push({ x: px + nx * d, y: py + ny * d });
+    }
+  }
+  let pts = dense;
+  for (let pass = 0; pass < 2; pass++) {
+    const next = [];
+    for (let i = 0; i < pts.length; i++) {
+      const p = pts[i], q = pts[(i + 1) % pts.length];
+      next.push({ x: p.x * 0.75 + q.x * 0.25, y: p.y * 0.75 + q.y * 0.25 });
+      next.push({ x: p.x * 0.25 + q.x * 0.75, y: p.y * 0.25 + q.y * 0.75 });
+    }
+    pts = next;
+  }
+  return pts;
+}
+
+/* The deck's outline, traced and shaped, remembered by the floor it was
+   traced from (a deck redrawn sixty times a second traces it once per
+   edit). [{ loop, shaped }] */
+const OUTLINE_CACHE = new WeakMap();
+export function deckOutline(floor, style, seed = 'rock') {
+  if (!floor || typeof floor !== 'object') return [];
+  const hit = OUTLINE_CACHE.get(floor);
+  if (hit && hit.style === style && hit.seed === seed) return hit.value;
+  const value = floorLoops(floor).map((loop) => ({ loop, shaped: shapeLoop(loop, style, seed) }));
+  OUTLINE_CACHE.set(floor, { style, seed, value });
+  return value;
+}

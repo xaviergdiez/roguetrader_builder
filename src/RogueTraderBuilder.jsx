@@ -26,7 +26,7 @@ import InquisitionCard from './InquisitionCard.jsx';
 import LegaturePanel from './LegaturePanel.jsx';
 import { armourSummary, parseArmour, soakAt } from './armour.js';
 import {
-  readMap as readBattleMap, newBattleMap, publishMap,
+  readMap as readBattleMap, newBattleMap, publishMap, arriveFrom, packMap as packBattleMap,
   readCustomTheme, readSavedMap, packCombat, combatSansMap, MAP_THEMES
 } from './battlemap.js';
 import { readRoster, writeRoster, upsert, remove as removeChar, newId, sameNamed,
@@ -4087,6 +4087,31 @@ export default function RogueTraderBuilder({ me, cloud }) {
         ...c,
         ground: { ...((c && c.ground) || {}), npcs: (c && c.ground && c.ground.npcs) || [], map: publishMap(full) }
       }));
+      setMapView('live');
+      return true;
+    },
+    /* Down the stairs (or up them): the deck on the table is swapped for the
+       one they lead to. The deck being left is kept as it stands, packed,
+       beside the map, so coming back finds its doors and its fog as the party
+       left them; the deck reached is the one kept from last time, or laid out
+       fresh for play. The last four decks are kept, which is a ship's worth
+       for a night and keeps the shared table state small. */
+    travel: async (id) => {
+      const full = await fetchDeck(id);
+      if (!full) return false;
+      setCombat((c) => {
+        const g = (c && c.ground) || {};
+        const leaving = readBattleMap(g.map);
+        const kept = { ...(g.decksInPlay && typeof g.decksInPlay === 'object' ? g.decksInPlay : {}) };
+        if (leaving.deck) { delete kept[leaving.deck]; kept[leaving.deck] = packBattleMap(leaving); }
+        const stored = kept[id];
+        delete kept[id];
+        const keys = Object.keys(kept);
+        while (keys.length > 4) delete kept[keys.shift()];
+        const base = stored ? readBattleMap(stored) : publishMap(full);
+        const map = arriveFrom({ ...base, deck: id }, leaving.deck);
+        return { ...c, ground: { ...g, npcs: g.npcs || [], map, decksInPlay: kept } };
+      });
       setMapView('live');
       return true;
     },

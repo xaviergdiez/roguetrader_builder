@@ -734,7 +734,10 @@ export const MARKER_TYPES = [
   { id: 'vent', name: 'Vent / crawlway', colour: '#95a5a6' },
   // A point light: it lights what it can see out to its reach, walls and
   // shut doors casting shadows. See LAMP_* and lampLight.
-  { id: 'lamp', name: 'Lamp (point light)', colour: '#ffd59a' }
+  { id: 'lamp', name: 'Lamp (point light)', colour: '#ffd59a' },
+  // A way to another deck: stairs, a lift, a ladder shaft. `to` names the
+  // deck it leads to. See stairsOut and arriveFrom.
+  { id: 'stairs', name: 'Stairs / lift to another deck', colour: '#c9a227' }
 ];
 // A lamp's reach in squares, and the warm light it gives unless told.
 export const LAMP_RADIUS = 6;
@@ -1011,6 +1014,10 @@ export function readMap(m) {
         rec.rangeM = Number.isFinite(r) && r > 0 ? Math.min(1000, Math.round(r)) : TURRET_WEAPON.rangeM;
       }
       if (rec.type === 'vent') rec.pair = typeof v.pair === 'string' && v.pair ? v.pair.slice(0, 24) : null;
+      if (rec.type === 'stairs') {
+        rec.to = typeof v.to === 'string' && /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(v.to) ? v.to : null;
+        rec.dir = v.dir === 'up' ? 'up' : 'down';
+      }
       if (rec.type === 'lamp') {
         const r = Number(v.radius);
         rec.radius = Number.isFinite(r) && r > 0 ? Math.min(LAMP_RADIUS_MAX, Math.round(r * 2) / 2) : LAMP_RADIUS;
@@ -1781,6 +1788,48 @@ export function crawlThrough(map, pos) {
   const patch = { viewpoint: { x: to.x, y: to.y } };
   if (m.fog) patch.explored = revealArea(m, to);
   return patch;
+}
+
+/* ------------------------- stairs between decks -------------------------
+   A ship is more than one deck. A STAIRS marker names the deck it leads to
+   (`to`, a saved deck's id) and which way it goes (`dir`, up or down, for
+   the picture). Taking it in play swaps the deck on the table for that one;
+   the deck being left is kept as it stands (doors, fog, everything) so
+   coming back up finds it as the party left it. That swap is the caller's;
+   these say where the stairs go and where the party comes out. */
+
+// The deck a square's stairs lead to, or null.
+export function stairsOut(map, pos) {
+  const m = readMap(map);
+  if (!pos) return null;
+  const mk = m.markers[cellKey(pos.x, pos.y)];
+  return mk && mk.type === 'stairs' && mk.to ? mk.to : null;
+}
+
+/* Where the party comes out on a deck reached from deck `fromId`: the foot
+   of the stairs on it that lead back there; failing that, its starting room;
+   failing that, the first stairs of any kind; failing that, nowhere (null),
+   and the deck is entered as Play from the library enters it. */
+export function arrivalOn(map, fromId) {
+  const m = readMap(map);
+  const stairs = Object.entries(m.markers).filter(([k, v]) => v.type === 'stairs' && m.floor[k]);
+  const back = stairs.find(([, v]) => fromId && v.to === fromId);
+  if (back) return parseKey(back[0]);
+  if (m.start && m.floor[cellKey(m.start.x, m.start.y)]) return { x: m.start.x, y: m.start.y };
+  return stairs.length ? parseKey(stairs[0][0]) : null;
+}
+
+/* The deck as the party arrives on it from deck `fromId`: standing at the
+   arrival square and, with fog on, seeing where they have come out (added to
+   whatever this deck already had explored, so a deck they come back to is
+   as they left it). */
+export function arriveFrom(map, fromId) {
+  const m = readMap(map);
+  const at = arrivalOn(m, fromId);
+  if (!at) return m;
+  const next = { ...m, viewpoint: at };
+  if (m.fog) next.explored = revealArea(m, at);
+  return readMap(next);
 }
 
 /* ------------------------- breaches and airlocks -------------------------

@@ -19,7 +19,7 @@ import {
   setStartRoom, startPlay, playDoor, regionAt, coverAt,
   wearCover, detonateTank, turretAt, turretCells, setTurret, setDeckTurrets,
   spreadWarp, sealWarp, sanctified, placeVent, ventPartner, crawlThrough, ventField, VENT_REACH_SQUARES,
-  lightAt, lightingById, caughtBy, caughtText, lampLight, LAMP_COLOUR,
+  lightAt, lightingById, caughtBy, caughtText, lampLight, LAMP_COLOUR, stairsOut,
   WALL_EAST, WALL_SOUTH, edgeNear, hasWall, setWall, clearWallsAround
 } from './battlemap.js';
 import {
@@ -121,7 +121,7 @@ const PLAY_TOOLS = ['fog', 'start', 'contact', 'noise', 'light', 'trigger', 'are
 
 /* Markers that are part of the deck rather than laid on it mid-session: a
    click in play WORKS them (or leaves them be), it never lifts them. */
-const FIXTURES = new Set(['cogitator', 'turret', 'shrine', 'vent', 'lamp']);
+const FIXTURES = new Set(['cogitator', 'turret', 'shrine', 'vent', 'lamp', 'stairs']);
 // The colours a lamp can be given from the menu.
 const LAMP_COLOURS = [['#ffd59a', 'Lamp-warm'], ['#f4f1e8', 'White'], ['#ff5a3c', 'Red (alarm)'], ['#7ee08a', 'Green'], ['#7fb8ff', 'Blue']];
 const FACINGS = ['North', 'North-east', 'East', 'South-east', 'South', 'South-west', 'West', 'North-west'];
@@ -576,6 +576,45 @@ function outlinePaths(outline, px) {
   const paths = { squares, shaped, mass };
   OUTLINE_PATHS.set(outline, { px, paths });
   return paths;
+}
+
+/* Stairs to another deck: treads seen from above, each a little darker as
+   they go down (or lighter as they go up), and an arrow the way they go. */
+function drawStairs(ctx, x0, y0, px, mk) {
+  const pad = px * 0.1, w = px - pad * 2, n = 5;
+  const h = w / n;
+  ctx.save();
+  ctx.fillStyle = '#1a1c20';
+  ctx.fillRect(x0 + pad, y0 + pad, w, w);
+  for (let i = 0; i < n; i++) {
+    const t = mk.dir === 'up' ? (n - 1 - i) / (n - 1) : i / (n - 1);
+    const shade = Math.round(150 - t * 95);
+    ctx.fillStyle = `rgb(${shade},${shade - 4},${shade - 14})`;
+    ctx.fillRect(x0 + pad, y0 + pad + i * h, w, h - Math.max(1, px * 0.02));
+    ctx.fillStyle = 'rgba(255,240,200,0.35)';
+    ctx.fillRect(x0 + pad, y0 + pad + i * h, w, Math.max(1, px * 0.02));
+  }
+  ctx.strokeStyle = '#c9a227';
+  ctx.lineWidth = Math.max(1.5, px * 0.045);
+  ctx.strokeRect(x0 + pad, y0 + pad, w, w);
+  // The arrow, pointing the way the stairs go: down the page for down.
+  const cx = x0 + px / 2, cy = y0 + px / 2, a = px * 0.17;
+  const s = mk.dir === 'up' ? -1 : 1;
+  ctx.fillStyle = mk.to ? '#ffd66b' : 'rgba(255,214,107,0.4)';
+  ctx.strokeStyle = '#000';
+  ctx.lineWidth = Math.max(1, px * 0.025);
+  ctx.beginPath();
+  ctx.moveTo(cx, cy + s * a);
+  ctx.lineTo(cx - a, cy - s * a * 0.2);
+  ctx.lineTo(cx - a * 0.4, cy - s * a * 0.2);
+  ctx.lineTo(cx - a * 0.4, cy - s * a);
+  ctx.lineTo(cx + a * 0.4, cy - s * a);
+  ctx.lineTo(cx + a * 0.4, cy - s * a * 0.2);
+  ctx.lineTo(cx + a, cy - s * a * 0.2);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+  ctx.restore();
 }
 
 /* How dark the deck's own light is drawn, when the GM asks for it to be
@@ -1605,6 +1644,44 @@ export default function BattleMap({
     const ok = await loadThisDeck(deck);
     if (ok) setAreaNote(`Loaded \u201c${name}\u201d.`);
   };
+  /* TAKING THE STAIRS (battlemap.js stairsOut / arriveFrom). In play the
+     deck on the table becomes the one they lead to, with the party at the
+     foot of the stairs that lead back, and this deck is kept as it stands
+     for when they return (the library's travel). While building, the deck
+     they lead to is opened to draw on. Without a library (the map's own
+     window), it is loaded as Load deck loads one. */
+  const takeStairs = async (pos) => {
+    const to = stairsOut(m, pos);
+    const list = decks.length ? decks : (library && library.decks) || [];
+    const deck = to && list.find((d) => d.id === to);
+    if (!deck) {
+      await confirmInMap({
+        title: to ? 'That deck is gone' : 'These stairs lead nowhere yet',
+        body: to ? 'The deck these stairs lead to is no longer in the library. Right-click them to choose another.'
+          : 'Right-click the stairs and choose the deck they lead to.',
+        yes: 'OK'
+      });
+      return;
+    }
+    const name = deck.name || 'Untitled deck';
+    if (library && library.travel && tab === 'play') {
+      if (!await confirmInMap({
+        title: `Take the stairs to \u201c${name}\u201d?`,
+        body: 'That deck takes this one\u2019s place on the table, the party at the foot of the stairs. This deck is kept'
+          + ' as it stands, doors and fog, for when they come back. Undo (Cmd/Ctrl+Z) brings it straight back.',
+        yes: 'Take them'
+      })) return;
+      const before = mapRef.current;
+      const ok = await library.travel(deck.id);
+      if (ok) remember(before);
+      gestureRef.current = false;
+      originRef.current = null; measureRef.current = null;
+      setOrigin(null); setAim(null); setMeasureFrom(null); setMeasureTo(null);
+      return;
+    }
+    if (library) { await library.open(deck.id); return; }
+    await loadThisDeck(deck);
+  };
   const loadThisDeck = async (deck) => {
     if (!deck || !onLoadDeck) return false;
     const name = deck.name || 'Untitled deck';
@@ -2363,6 +2440,8 @@ export default function BattleMap({
       if (tied && (!shown || shown[k])) { setHandoutUp(tied); return; }
       // A lamp is switched off and on: the party shoots it out, or finds
       // the switch.
+      // Stairs are taken: the table goes to the deck they lead to.
+      if (m.markers[k] && m.markers[k].type === 'stairs') { takeStairs(pos); return; }
       if (m.markers[k] && m.markers[k].type === 'lamp') {
         patch({ markers: { ...m.markers, [k]: { ...m.markers[k], on: m.markers[k].on === false } } });
         return;
@@ -3670,6 +3749,7 @@ export default function BattleMap({
       each(m.markers, (cx, cy, mk) => {
         const mx = cx * px + px / 2, my = cy * px + px / 2;
         if (mk.type === 'lamp') { drawLampFixture(ctx, cx * px, cy * px, px, mk); return; }
+        if (mk.type === 'stairs') { withContactShadow(ctx, px, z, () => drawStairs(ctx, cx * px, cy * px, px, mk)); return; }
         if (mk.type === 'cogitator') {
           withContactShadow(ctx, px, z, () => drawTerminal(ctx, cx * px, cy * px, px, mk.state, tokenAt('cover', 'machinery', null, cx, cy)));
           return;
@@ -5520,6 +5600,21 @@ export default function BattleMap({
           patch({ markers });
         }))
     ]);
+    if (mkHere && mkHere.type === 'stairs') {
+      const setStairs = (ch) => patch({ markers: { ...m.markers, [hereKey]: { ...mkHere, ...ch } } });
+      const others = (decks.length ? decks : (library && library.decks) || [])
+        .filter((d) => d.id !== (library && library.currentDeckId) && d.id !== m.deck);
+      add('h-stairs', 'They lead to', [
+        radio('st-none', 'Nowhere yet', !mkHere.to, () => setStairs({ to: null })),
+        ...others.slice(0, 30).map((d) => radio('st-' + d.id, d.name || 'Untitled deck', mkHere.to === d.id,
+          () => setStairs({ to: d.id, label: (mkHere.dir === 'up' ? 'Up to ' : 'Down to ') + (d.name || 'a deck') })))
+      ]);
+      add('h-stairs-dir', 'They go', [
+        radio('st-down', 'Down', mkHere.dir !== 'up', () => setStairs({ dir: 'down' })),
+        radio('st-up', 'Up', mkHere.dir === 'up', () => setStairs({ dir: 'up' }))
+      ]);
+      if (mkHere.to) add('h-stairs-go', 'Go', [radio('st-go', tab === 'play' ? 'Take the stairs' : 'Open that deck', false, () => takeStairs(hereCell))]);
+    }
     if (mkHere && mkHere.type === 'lamp') {
       const setLamp = (ch) => patch({ markers: { ...m.markers, [hereKey]: { ...mkHere, ...ch } } });
       add('h-lamp', 'This lamp', [
@@ -6849,6 +6944,13 @@ export default function BattleMap({
               A heavy stubber watching a 90{'\u00b0'} arc, cut at walls and shut doors. Right-click it to turn
               it or switch it off; in play a click switches it, and a terminal the party is into can shut
               down every turret on the deck.
+            </span>
+          )}
+          {markerType === 'stairs' && (
+            <span className="rt-bm-hint">
+              A way to another deck. Right-click it to choose the deck it leads to and whether it goes up or down,
+              and lay a matching one on that deck leading back: the party comes out at it. In play a click takes
+              them, and the deck left behind is kept as it stands for when they return.
             </span>
           )}
           {markerType === 'lamp' && (

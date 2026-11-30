@@ -48,6 +48,7 @@ import { drawDoor } from './doorart.js';
 import { PROP_TYPES, PROP_GROUPS, PROP_SHEETS, propTypeById, readProp, propAt, propSquares, newPropId, PROP_TURN, PROP_STEP, PROP_SCALE_MIN, PROP_SCALE_MAX } from './props.js';
 import { drawPropArt } from './propart.js';
 import { readPictureWalls, lumaOf } from './picwalls.js';
+import { printPlan, buildPdf, sheetPage, PAPERS, SQUARE_SIZES } from './printpdf.js';
 import { wallLook, thinSides, floorRooms, roomTileTransform, noiseTile, grimeStrength, deckOutline } from './maplook.js';
 import {
   TRIGGER_WHEN, TRIGGER_DOORS, newTrigger, triggerById, triggerAt, paintTrigger, updateTrigger, rearmAll, anyArmed
@@ -260,6 +261,7 @@ const ICONS = {
   fit: <><path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5" /></>,
   download: <><path d="M12 3v12M7 10l5 5 5-5M4 21h16" /></>,
   vtt: <><path d="M14 3h7v7M21 3l-9 9" /><path d="M19 14v6H4V5h6" /></>,
+  print: <><path d="M6 9V3h12v6" /><rect x="3" y="9" width="18" height="8" rx="1" /><path d="M7 14h10v7H7z" /></>,
   trash: <><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6" /></>,
   hide: <><path d="M3 3l18 18" /><path d="M10.6 6.1A9.8 9.8 0 0112 6c5 0 8.5 4 10 6-.7 1-1.8 2.3-3.2 3.4M6.5 7.3C4.2 8.8 2.6 10.9 2 12c1.5 2 5 6 10 6 1.5 0 2.8-.3 4-.9" /></>,
   show: <><path d="M2 12c1.5-2 5-6 10-6s8.5 4 10 6c-1.5 2-5 6-10 6S3.5 14 2 12z" /><circle cx="12" cy="12" r="3" /></>,
@@ -3297,7 +3299,9 @@ export default function BattleMap({
 
     ctx.save();
     ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.fillStyle = '#05070a';
+    // frame.paper: off the deck is white, for a sheet that is printed.
+    const voidFill = frame.paper ? '#ffffff' : '#05070a';
+    ctx.fillStyle = voidFill;
     ctx.fillRect(0, 0, frame.width, frame.height);
     ctx.setTransform(z, 0, 0, z, -frame.left, -frame.top);
 
@@ -3599,7 +3603,7 @@ export default function BattleMap({
         const { squares, shaped, mass } = outlinePaths(outline, px);
         ctx.save();
         // Outside the shaped line is void, as off the deck: the corner is cut.
-        ctx.fillStyle = '#05070a';
+        ctx.fillStyle = voidFill;
         ctx.fill(mass, 'evenodd');
         ctx.clip(squares, 'evenodd');
         ctx.lineJoin = 'round';
@@ -3835,7 +3839,8 @@ export default function BattleMap({
       // 4. The grid, for the table to count squares off. Only the lines in
       //    view: a deck 500 across has a thousand of them. Over a picture
       //    that carries its own grid, the GM may leave this one off.
-      if (!clean && (!bd || bd.grid)) {
+      // frame.grid: the grid even in a clean picture (a printed sheet wants it).
+      if ((!clean || frame.grid) && (!bd || bd.grid)) {
       ctx.save();
       ctx.globalAlpha = theme.gridAlpha;
       ctx.strokeStyle = theme.grid;
@@ -5481,6 +5486,90 @@ export default function BattleMap({
     el.click();
   };
 
+  /* PRINTING AT TRUE SCALE (printpdf.js): the deck drawn clean at 150 dots
+     to the inch, a sheet at a time, onto as many sheets of A4 or Letter as it
+     takes, with the grid, white where there is no deck, and on each sheet its
+     place in the grid and a one-square ruler. */
+  const [printOpen, setPrintOpen] = useState(false);
+  const [printPaper, setPrintPaper] = useToolOption(shared, 'printPaper', 'a4');
+  const [printSquare, setPrintSquare] = useToolOption(shared, 'printSquare', 'inch');
+  const [printGrid, setPrintGrid] = useToolOption(shared, 'printGrid', true);
+  const [printNote, setPrintNote] = useState('');
+  const [videoBusy, setVideoBusy] = useState(0);
+  const printUsed = (x, y) => {
+    const k = x + ',' + y;
+    return Boolean(m.floor[k] || m.markers[k] || m.cover[k]);
+  };
+  const plan = printOpen ? printPlan({ cols: m.cols, rows: m.rows, paper: printPaper, square: printSquare, used: printUsed }) : null;
+  const makePdf = async () => {
+    if (!plan || !plan.tiles.length) { setPrintNote('There is nothing on the deck to print.'); return; }
+    const doc = (win || window).document;
+    const pps = Math.round((150 * plan.squarePt) / 72);
+    const pages = [];
+    setPrintNote(`Drawing ${plan.tiles.length} sheet${plan.tiles.length === 1 ? '' : 's'}\u2026`);
+    for (const t of plan.tiles) {
+      const c = doc.createElement('canvas');
+      c.width = t.w * pps; c.height = t.h * pps;
+      paint(c.getContext('2d'), { left: t.x * pps, top: t.y * pps, width: c.width, height: c.height, zoom: pps / px, clean: true, grid: printGrid, paper: true });
+      const bytes = new Uint8Array(await (await fetch(c.toDataURL('image/jpeg', 0.9))).arrayBuffer());
+      pages.push(sheetPage(plan, t, { bytes, pxW: c.width, pxH: c.height }, deckName || ''));
+      await new Promise((r) => setTimeout(r, 0));     // let the page breathe between sheets
+    }
+    const view = doc.defaultView || window;
+    const url = view.URL.createObjectURL(new view.Blob([buildPdf(pages, { title: deckName || 'Battle map' })], { type: 'application/pdf' }));
+    const el = doc.createElement('a');
+    el.download = `boarding-map-${m.theme}.pdf`;
+    el.href = url;
+    el.click();
+    view.setTimeout(() => view.URL.revokeObjectURL(url), 5000);
+    setPrintNote(`${plan.tiles.length} sheet${plan.tiles.length === 1 ? '' : 's'} of ${plan.paper}${plan.landscape ? ' landscape' : ''}. Print at 100% and check the ruler on each sheet is one square.`);
+  };
+
+  /* A VIDEO FOR A TV TABLE: the deck drawn clean and moving (rain, smoke,
+     fire, lumens, a moving picture floor) recorded as a loop, up to 1920 by
+     1080, for a screen laid flat with no computer of its own driving it. */
+  const recordVideo = async (seconds) => {
+    const doc = (win || window).document, view = doc.defaultView || window;
+    if (!view.MediaRecorder) { setPrintNote('This browser cannot record video.'); return; }
+    const zoomV = Math.min(1920 / (m.cols * px), 1080 / (m.rows * px), 2);
+    const W = Math.max(2, Math.round((m.cols * px * zoomV) / 2) * 2), H = Math.max(2, Math.round((m.rows * px * zoomV) / 2) * 2);
+    const c = doc.createElement('canvas');
+    c.width = W; c.height = H;
+    const g = c.getContext('2d');
+    const type = ['video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm', 'video/mp4'].find((t) => view.MediaRecorder.isTypeSupported(t));
+    if (!type || !c.captureStream) { setPrintNote('This browser cannot record the map as video.'); return; }
+    const draw = () => paint(g, { left: 0, top: 0, width: W, height: H, zoom: zoomV, clean: true, grid: printGrid });
+    draw();
+    const rec = new view.MediaRecorder(c.captureStream(30), { mimeType: type, videoBitsPerSecond: 8_000_000 });
+    const parts = [];
+    rec.ondataavailable = (e) => { if (e.data && e.data.size) parts.push(e.data); };
+    const done = new Promise((r) => { rec.onstop = r; });
+    rec.start(1000);
+    const end = view.performance.now() + seconds * 1000;
+    setVideoBusy(seconds);
+    await new Promise((resolve) => {
+      const tick = () => {
+        draw();
+        const left = Math.ceil((end - view.performance.now()) / 1000);
+        setVideoBusy(Math.max(1, left));
+        if (view.performance.now() >= end) { resolve(); return; }
+        view.requestAnimationFrame(tick);
+      };
+      view.requestAnimationFrame(tick);
+    });
+    rec.stop();
+    await done;
+    setVideoBusy(0);
+    const ext = type.startsWith('video/mp4') ? 'mp4' : 'webm';
+    const url = view.URL.createObjectURL(new view.Blob(parts, { type: type.split(';')[0] }));
+    const el = doc.createElement('a');
+    el.download = `boarding-map-${m.theme}.${ext}`;
+    el.href = url;
+    el.click();
+    view.setTimeout(() => view.URL.revokeObjectURL(url), 5000);
+    setPrintNote(`A ${seconds}-second loop, ${W}\u00d7${H}.${m.motion && !reducedMotion ? '' : ' Moving effects are off for this deck, so it is a still picture as video; switch them on for rain, smoke and fire.'}`);
+  };
+
   /* THE DECK FOR ANOTHER PROGRAM (uvtt.js): Foundry, Owlbear Rodeo, Roll20's
      importers and the rest read the Universal VTT file Dungeondraft writes.
      The picture is drawn clean (no grid, no fog, nothing of the GM's) at a
@@ -6139,6 +6228,7 @@ export default function BattleMap({
         <div className="rt-bm-group" role="group" aria-label="Deck">
           <IconButton icon="download" label="Export the deck as a PNG" onClick={exportPng} />
           <IconButton icon="vtt" label="Export for Foundry, Owlbear and other VTTs (.dd2vtt: picture, walls, doors, lights)" onClick={exportUvtt} />
+          <IconButton icon="print" label="Print at true scale, or record a video for a TV table" on={printOpen} onClick={() => setPrintOpen((v) => !v)} />
           <IconButton icon="trash" label="Clear the deck" onClick={clearAll} />
         </div>
 
@@ -6157,6 +6247,37 @@ export default function BattleMap({
           This deck is laid over {m.backdrop.name ? `\u201c${m.backdrop.name}\u201d` : 'a picture'}, which is not on this
           computer. It is drawn on its tiled ground until the file is chosen again in the Picture panel.
         </p>
+      )}
+
+      {printOpen && (
+        <div className="rt-bm-gen">
+          <div className="rt-sechead"><h4>Print or record</h4>
+            <button type="button" className="rt-btn ghost" onClick={() => setPrintOpen(false)}>Close</button></div>
+          <div className="rt-bm-bar">
+            <label className="rt-bm-num"><span>Paper</span>
+              <select value={printPaper} onChange={(e) => setPrintPaper(e.target.value)}>
+                {Object.entries(PAPERS).map(([id, pp]) => <option key={id} value={id}>{pp.name}</option>)}
+              </select>
+            </label>
+            <label className="rt-bm-num"><span>A square is</span>
+              <select value={printSquare} onChange={(e) => setPrintSquare(e.target.value)}>
+                {Object.entries(SQUARE_SIZES).map(([id, sz]) => <option key={id} value={id}>{sz.name}</option>)}
+              </select>
+            </label>
+            <label className="rt-bm-num"><input type="checkbox" checked={printGrid} onChange={(e) => setPrintGrid(e.target.checked)} /><span>Grid</span></label>
+            <button type="button" className="rt-btn" onClick={makePdf}>Make the PDF</button>
+            {plan && <span className="rt-bm-hint">{plan.tiles.length} sheet{plan.tiles.length === 1 ? '' : 's'}, {plan.across}\u00d7{plan.down} squares each, {plan.landscape ? 'landscape' : 'portrait'}; empty sheets left out.</span>}
+          </div>
+          <div className="rt-bm-bar">
+            <span className="rt-bm-hint">A looping video of the deck, moving, for a TV laid flat:</span>
+            {[10, 30].map((sec) => (
+              <button key={sec} type="button" className="rt-btn ghost" disabled={videoBusy > 0} onClick={() => recordVideo(sec)}>
+                {videoBusy > 0 ? `Recording\u2026 ${videoBusy} s` : `Record ${sec} s`}
+              </button>
+            ))}
+          </div>
+          {printNote && <p className="rt-bm-hint" role="status">{printNote}</p>}
+        </div>
       )}
 
       {picOpen && (

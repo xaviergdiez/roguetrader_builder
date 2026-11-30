@@ -101,6 +101,8 @@ export const writeBridge = ({ code, vitals, doc, log }) =>
   post({ action: 'write', code, vitals, doc, log });
 
 export const emitEvent = ({ code, event }) => post({ action: 'event', code, event });
+// Mark this station done (or not) for the phase the ship is in.
+export const markReady = ({ code, ready = true }) => post({ action: 'ready', code, ready });
 
 // Ground combat's own event action — see the comment on it in api/bridge.js
 // for why it isn't a branch of emitEvent(). A player calling this for their

@@ -20,7 +20,7 @@
 
    Pure: see voidturn.check.mjs. */
 
-import { readVoidMap, applyDrift, segDist, readStrike } from './voidmap.js';
+import { readVoidMap, applyDrift, segDist, readStrike, isSquadron, squadronStrikes } from './voidmap.js';
 
 // How close to a ship's centre a mover must pass to hit it: about the size of
 // a hull on the chart.
@@ -60,6 +60,25 @@ export function sweeps(before, after, p, pad = SHIP_PAD) {
       at.y2 = before.y2 + (after.y2 - before.y2) * t;
     }
     if (covers(at, p, pad)) return true;
+  }
+  return false;
+}
+
+// Are two sides on the same team? Allies fly with the players.
+const TEAM = { player: 'p', ally: 'p', enemy: 'e', neutral: 'n' };
+export const friendly = (a, b) => (TEAM[a] || a) === (TEAM[b] || b);
+
+/* Do two movers come within touching distance at the same moment, moving
+   together from their starts to their ends? Half-VU steps, like sweeps. */
+export function meetAlong(a, a2, b, b2) {
+  const far = Math.max(Math.hypot(a2.x - a.x, a2.y - a.y), Math.hypot(b2.x - b.x, b2.y - b.y));
+  const steps = Math.max(1, Math.ceil(far / 0.5));
+  const touch = (a.r || 0.5) + (b.r || 0.5);
+  for (let i = 0; i <= steps; i++) {
+    const t = i / steps;
+    const ax = a.x + (a2.x - a.x) * t, ay = a.y + (a2.y - a.y) * t;
+    const bx = b.x + (b2.x - b.x) * t, by = b.y + (b2.y - b.y) * t;
+    if (Math.hypot(ax - bx, ay - by) <= touch) return true;
   }
   return false;
 }
@@ -216,9 +235,15 @@ export function endVoidTurn(map) {
   const step = (thing, type, after) => {
     if (!thing.course && !thing.orbit) return thing;
     moved.push({ type, id: thing.id, name: thing.name });
-    if (thing.strike) {
+    if (thing.strike && (!isSquadron(thing) || squadronStrikes(thing))) {
       for (const s of m1.ships) {
-        if (sweeps(thing, after, s)) struck.push({ shipId: s.id, name: s.name, by: thing.name, strike: thing.strike });
+        // A squadron leaves its own side's ships alone, and strikes once for
+        // every craft or torpedo left in it.
+        if (isSquadron(thing) && friendly(thing.side, s.side)) continue;
+        if (!sweeps(thing, after, s)) continue;
+        const hit = { shipId: s.id, name: s.name, by: thing.name, strike: thing.strike };
+        if (isSquadron(thing)) { hit.times = thing.count; hit.craft = thing.craft; }
+        struck.push(hit);
       }
     }
     return after;
@@ -228,6 +253,19 @@ export function endVoidTurn(map) {
     if (f.course || f.orbit || !f.strike) continue;
     for (const s of m1.ships) {
       if (covers(f, s, 0)) struck.push({ shipId: s.id, name: s.name, by: f.name, strike: f.strike, inside: true });
+    }
+  }
+  /* Squadrons of opposite sides whose paths cross this turn meet: fighters
+     dogfight craft and shoot down torpedoes (voidcombat.js dogfight). Told,
+     not rolled, so the GM rolls it with the table watching. */
+  const meetings = [];
+  const sq = m1.bodies.map((b, i) => [b, next.bodies[i]]).filter(([b]) => isSquadron(b) && b.count > 0);
+  for (let i = 0; i < sq.length; i++) {
+    for (let j = i + 1; j < sq.length; j++) {
+      const [a, a2] = sq[i]; const [b, b2] = sq[j];
+      if (friendly(a.side, b.side)) continue;
+      if (a.craft !== 'fighters' && b.craft !== 'fighters') continue;
+      if (meetAlong(a, a2, b, b2)) meetings.push({ a: a.id, b: b.id, names: [a.name, b.name] });
     }
   }
   let m2 = readVoidMap({
@@ -243,7 +281,7 @@ export function endVoidTurn(map) {
     m2 = fireVoidTrigger(m2, t);
     fired.push(told(t, ships));
   }
-  return { map: m2, drifted, moved, struck, fired };
+  return { map: m2, drifted, moved, struck, fired, meetings };
 }
 
 /* ------------------------------ the dice ------------------------------ */

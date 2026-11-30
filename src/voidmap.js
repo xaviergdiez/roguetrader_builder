@@ -97,8 +97,8 @@ export const FIELD_KINDS = {
     note: 'House: as a belt, but small enough to go round.'
   },
   dust_cloud: {
-    name: 'Dust Cloud', shape: 'circle', shotMod: -10, moveMod: null,
-    note: 'House: a shot through the cloud is at -10. Nothing to fly through, but ships inside it are hard to pick out.'
+    name: 'Dust Cloud', shape: 'circle', shotMod: -10, moveMod: null, detection: -10,
+    note: 'House: a shot through the cloud is at -10. A ship inside it is hard to pick out: -10 to Detection and to any augury aimed at it.'
   },
   gravity_riptide: {
     name: 'Gravity Riptide', shape: 'band', shotMod: 0, moveMod: null, drift: 2,
@@ -109,18 +109,18 @@ export const FIELD_KINDS = {
     note: 'House: the wreckage of a graveyard. Treated as an asteroid cluster.'
   },
   nebula: {
-    name: 'Gas Cloud', shape: 'circle', shotMod: 0, moveMod: null,
-    note: 'Scenery the GM can give a rule to.'
+    name: 'Gas Cloud', shape: 'circle', shotMod: -10, moveMod: null, detection: -20,
+    note: 'House: ionised gas. A shot through it is at -10, and a ship inside it is all but hidden: -20 to Detection and to any augury aimed at it.'
   },
   /* Two that hurt what stays in them: each burns every ship inside it when a
      turn ends (voidturn.js). HOUSE, both, numbers the GM changes on the chart. */
   warp_rift: {
-    name: 'Warp Rift', shape: 'circle', shotMod: -10, moveMod: -20,
+    name: 'Warp Rift', shape: 'circle', shotMod: -10, moveMod: -20, detection: -20,
     strike: { n: 1, d: 10, bonus: 2, armour: false },
     note: 'House: the veil torn open. A shot through it is at -10, flying into it a Pilot test at -20, and a ship inside it when the turn ends takes 1d10+2 that armour does not stop.'
   },
   radiation_zone: {
-    name: 'Radiation Zone', shape: 'circle', shotMod: 0, moveMod: null,
+    name: 'Radiation Zone', shape: 'circle', shotMod: 0, moveMod: null, detection: -10,
     strike: { n: 1, d: 5, bonus: 0, armour: false },
     note: 'House: a ship inside it when the turn ends takes 1d5 that armour does not stop, and the GM may ask for a Toughness test of anyone aboard.'
   }
@@ -152,6 +152,25 @@ export const BODY_KINDS = {
 };
 
 export const bodyKindById = (id) => BODY_KINDS[id] || null;
+
+/* SQUADRONS. A salvo of torpedoes or a wing of attack craft is one token with
+   a count, moving by itself each turn (its course) and striking what it
+   passes over (its strike), once per craft or torpedo left in it.
+     fighters   strike no ships; they fight other craft, and shoot down
+                torpedoes, where they meet
+     bombers    each strikes a ship it passes over
+     assault    assault boats: each strikes, and each that gets through is a
+                boarding party aboard (the GM's to run)
+     torpedoes  each strikes, as the salvo's strike says
+   HOUSE throughout, numbers on the token for the GM to change. Turrets shoot
+   them down with voidcombat.js's interceptTorpedoes. */
+export const SQUADRON_KINDS = ['attack_craft', 'torpedoes'];
+export const CRAFT_TYPES = ['fighters', 'bombers', 'assault'];
+export const CRAFT_NAMES = { fighters: 'Fighters', bombers: 'Bombers', assault: 'Assault boats', torpedoes: 'Torpedoes' };
+export const MAX_SQUADRON = 24;
+export const isSquadron = (b) => Boolean(b && SQUADRON_KINDS.includes(b.kind));
+// Does each craft in it strike a ship it passes over?
+export const squadronStrikes = (b) => isSquadron(b) && b.craft !== 'fighters' && (b.count || 0) > 0;
 
 /* ------------------------------ the star ------------------------------ */
 
@@ -403,7 +422,16 @@ function readBody(b) {
     state: STATES.includes(b.state) ? b.state : 'seen',
     course: readCourse(b.course),
     strike: readStrike(b.strike),
-    orbit: readOrbit(b.orbit)
+    orbit: readOrbit(b.orbit),
+    // How hard its gravity well pulls a hull inside it toward it, VU a turn.
+    pull: round2(clamp(num(b.pull, kind === 'gas_giant' ? 2 : 1), 0, 10)),
+    // A SQUADRON: how many craft or torpedoes are left in it, what they are,
+    // and whose they are. See squadrons below.
+    ...(SQUADRON_KINDS.includes(kind) ? {
+      count: clamp(Math.round(num(b.count, kind === 'torpedoes' ? 6 : 4)), 0, MAX_SQUADRON),
+      craft: kind === 'torpedoes' ? 'torpedoes' : (CRAFT_TYPES.includes(b.craft) ? b.craft : 'fighters'),
+      side: SIDES.includes(b.side) ? b.side : 'player'
+    } : {})
   };
 }
 
@@ -423,6 +451,8 @@ function readField(f) {
     // Absent means the kind's own; an explicit null means "asks no test".
     moveMod: f.moveMod === undefined ? spec.moveMod
       : (f.moveMod === null || f.moveMod === '' ? null : clamp(Math.round(num(f.moveMod)), -50, 50)),
+    // What being inside it does to Detection and to augury aimed at a ship in it.
+    detection: clamp(Math.round(num(f.detection, spec.detection || 0)), -50, 50),
     note: str(f.note, 300),
     // A band's direction is its two ends; a round field's `rot` only turns the
     // rocks or the wisps drawn inside it.
@@ -1152,7 +1182,102 @@ export function driftAt(map, p) {
   for (const f of map.fields) {
     if (f.drift && inField(f, p)) { dx += f.drift[0]; dy += f.drift[1]; }
   }
+  /* A world's gravity well pulls a hull inside it toward the world, by the
+     world's pull, never past its surface. HOUSE: Rogue Trader leaves wells to
+     the GM; a drifting hull sinking a VU or two a turn is the table's reading. */
+  for (const b of map.bodies || []) {
+    if (!(b.well > b.r) || !b.pull) continue;
+    const d = Math.hypot(p.x - b.x, p.y - b.y);
+    if (d >= b.well || d <= b.r + 0.5) continue;
+    const k = Math.min(b.pull, d - b.r - 0.5) / d;
+    dx += (b.x - p.x) * k; dy += (b.y - p.y) * k;
+  }
   return [round1(dx), round1(dy)];
+}
+
+/* WHAT THE PLACE A SHIP IS IN DOES TO IT, in words, for the chart and the
+   bridge: each field and well it sits in, and what that means. */
+export function terrainOn(map, p) {
+  const m = map && map.fields ? map : readVoidMap(map);
+  const out = [];
+  for (const f of m.fields) {
+    if (!inField(f, p)) continue;
+    const bits = [];
+    if (f.detection) bits.push(`${f.detection > 0 ? '+' : ''}${f.detection} to Detection and to augury aimed at it`);
+    if (f.shotMod) bits.push(`shots through it ${f.shotMod > 0 ? '+' : ''}${f.shotMod}`);
+    if (f.moveMod != null) bits.push(`moving in it is a Pilot (Space Craft) test at ${f.moveMod >= 0 ? '+' : ''}${f.moveMod}`);
+    if (f.drift) bits.push(`carried ${round1(Math.hypot(f.drift[0], f.drift[1]))} VU a turn`);
+    if (f.strike) bits.push('it burns what is inside it when the turn ends');
+    out.push({ id: f.id, name: f.name, detection: f.detection || 0, text: `${f.name}: ${bits.join('; ') || 'no rule'}.` });
+  }
+  for (const b of m.bodies || []) {
+    if (!(b.well > b.r) || !b.pull) continue;
+    const d = Math.hypot(p.x - b.x, p.y - b.y);
+    if (d < b.well && d > b.r) {
+      out.push({ id: b.id, name: b.name, detection: 0,
+        text: `${b.name}\u2019s gravity well: pulled ${b.pull} VU toward it each turn; a turn inside the well may go ${WELL_TURN}\u00b0 further (slingshot).` });
+    }
+  }
+  return out;
+}
+// HOUSE: how much further a ship may turn while it is inside a gravity well.
+export const WELL_TURN = 15;
+export const detectionOn = (map, p) => terrainOn(map, p).reduce((n, t) => n + t.detection, 0);
+
+/* MANOEUVRE PREVIEW: where a ship can end its move, before anyone commits.
+   Rogue Trader moves a ship its Speed in VU, straight ahead, and lets it turn
+   at the end of the move: 90 degrees for a raider, frigate or transport, 45
+   for a light cruiser or bigger (voidcombat.js turnLimit). The manoeuvres
+   widen that:
+     basic                full Speed ahead, then turn
+     adjust_bearing       turn sooner, anywhere in the second half of the move
+     come_to_new_heading  turn twice, at the middle and at the end
+   `speedDelta` is Adjust Speed's change, as the GM rules it. A gravity well
+   the ship starts in lets it turn WELL_TURN further.
+   Returns { ends: [{ x, y, heading }], paths: [[{x, y}]], speed, limit }. */
+const dirOf = (h) => [Math.sin((h * Math.PI) / 180), -Math.cos((h * Math.PI) / 180)];
+export function manoeuvreFan(map, ship, { speed, limit, manoeuvre = 'basic', speedDelta = 0, samples = 7 } = {}) {
+  const S = Math.max(0, (Number(speed) || 0) + (Number(speedDelta) || 0));
+  const inWell = (map.bodies || []).some((b) => b.well > b.r && b.pull && Math.hypot(ship.x - b.x, ship.y - b.y) < b.well);
+  const L = Math.min(180, (Number(limit) || 90) + (inWell ? WELL_TURN : 0));
+  const h0 = Number(ship.heading) || 0;
+  const turns = Array.from({ length: samples }, (_, i) => -L + (2 * L * i) / (samples - 1));
+  const ends = [], paths = [];
+  const go = (p, h, d) => { const [ux, uy] = dirOf(h); return { x: round2(p.x + ux * d), y: round2(p.y + uy * d) }; };
+  const start = { x: ship.x, y: ship.y };
+  if (manoeuvre === 'adjust_bearing') {
+    for (const f of [0.5, 0.625, 0.75, 0.875, 1]) {
+      const mid = go(start, h0, S * f);
+      for (const t of turns) {
+        const end = go(mid, h0 + t, S * (1 - f));
+        ends.push({ ...end, heading: norm360(h0 + t) });
+        if (f === 0.5 || f === 1) paths.push([start, mid, end]);
+      }
+    }
+  } else if (manoeuvre === 'come_to_new_heading') {
+    const mid = go(start, h0, S / 2);
+    for (const t1 of turns) {
+      const end = go(mid, h0 + t1, S / 2);
+      paths.push([start, mid, end]);
+      for (const t2 of [-L, 0, L]) ends.push({ ...end, heading: norm360(h0 + t1 + t2) });
+    }
+  } else {
+    const end = go(start, h0, S);
+    paths.push([start, end]);
+    for (const t of turns) ends.push({ ...end, heading: norm360(h0 + t) });
+  }
+  return { ends, paths, speed: S, limit: L, inWell };
+}
+
+// The hull of a set of points, for drawing the reach of a manoeuvre.
+export function hullOf(points) {
+  const pts = [...new Map(points.map((p) => [`${p.x},${p.y}`, p])).values()].sort((a, b) => a.x - b.x || a.y - b.y);
+  if (pts.length < 3) return pts;
+  const cross = (o, a, b) => (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x);
+  const lower = [], upper = [];
+  for (const p of pts) { while (lower.length >= 2 && cross(lower[lower.length - 2], lower[lower.length - 1], p) <= 0) lower.pop(); lower.push(p); }
+  for (const p of [...pts].reverse()) { while (upper.length >= 2 && cross(upper[upper.length - 2], upper[upper.length - 1], p) <= 0) upper.pop(); upper.push(p); }
+  return [...lower.slice(0, -1), ...upper.slice(0, -1)];
 }
 
 /* Carry every ship that is in a riptide along it, once. Positions stay on
@@ -1167,7 +1292,11 @@ export function applyDrift(map) {
     const p = snapToSquare(m, { x: s.x + dx, y: s.y + dy });
     if (p.x === s.x && p.y === s.y) return s;
     if (!clearSpace(m, p, 0.2)) return s;
-    moved.push({ id: s.id, name: s.name, dx: round1(p.x - s.x), dy: round1(p.y - s.y) });
+    const by = [
+      ...m.fields.filter((f) => f.drift && inField(f, s)).map((f) => `the ${f.name}`),
+      ...(m.bodies || []).filter((b) => b.well > b.r && b.pull && Math.hypot(s.x - b.x, s.y - b.y) < b.well).map((b) => `${b.name}\u2019s gravity`)
+    ].join(' and ');
+    moved.push({ id: s.id, name: s.name, dx: round1(p.x - s.x), dy: round1(p.y - s.y), by });
     return { ...s, x: p.x, y: p.y };
   });
   return { map: { ...m, ships }, moved };

@@ -1,7 +1,7 @@
 // Self-check for uvtt.js. Run: node src/uvtt.check.mjs
 import assert from 'node:assert/strict';
 import { readUvtt, uvttToMap, edgesCrossed, ambientLevel, lightingForAmbient, imageTypeOf, UVTT_METRES_PER_SQUARE, mapToUvtt, doorLine } from './uvtt.js';
-import { WALL_EAST, WALL_SOUTH, regionAt, lineBlocked, readMap, playDoor, visibleExplored, rotateMap, paintCells, cellKey } from './battlemap.js';
+import { WALL_EAST, WALL_SOUTH, regionAt, lineBlocked, readMap, playDoor, visibleExplored, rotateMap, paintCells, cellKey, lightAt } from './battlemap.js';
 
 const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
 
@@ -89,9 +89,13 @@ const after = readMap({ ...opened, ...playDoor(opened, { x: 5, y: 1 }) });
 assert.ok(visibleExplored(after)['9,2'], 'opening the door shows the far room');
 // The light: a dark map, the lamp's room lit as far as its range and no further than the wall.
 assert.equal(m.lighting, 'dark');
-assert.equal(m.light['2,1'], 'clear');
-assert.equal(m.light['4,3'], 'clear');
-assert.equal(m.light['8,1'], undefined, 'not through the wall');
+assert.deepEqual(m.markers['2,1'], { type: 'lamp', label: '', radius: 3, colour: '#eccd8b', on: true }, 'the light is a lamp');
+assert.equal(lightAt(m, { x: 2, y: 1 }).id, 'clear');
+assert.equal(lightAt(m, { x: 4, y: 3 }).id, 'clear');
+assert.equal(lightAt(m, { x: 8, y: 1 }).id, 'dark', 'not through the wall');
+assert.deepEqual(m.light, {}, 'nothing painted');
+// And out again as itself.
+assert.deepEqual(mapToUvtt(m).file.lights[0], { position: { x: 2.5, y: 1.5 }, range: 3, intensity: 1, color: 'ffeccd8b', shadows: true });
 // A turned door keeps its leaf on the doorway.
 {
   const loose = readMap({ ...m, backdrop: null, cols: 20, rows: 20 });

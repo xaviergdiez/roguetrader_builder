@@ -41,9 +41,12 @@
    Pure: see uvtt.check.mjs. */
 
 import {
-  readMap, cellKey, visibleCells, WALL_EAST, WALL_SOUTH, MAX_GRID,
-  wallBetween, doorPlacement, doorHidden, coverById, readCover, roomsOf
+  readMap, cellKey, WALL_EAST, WALL_SOUTH, MAX_GRID,
+  wallBetween, doorHidden, coverById, readCover, roomsOf, doorLine, lampLight, LAMP_RADIUS_MAX
 } from './battlemap.js';
+import { joinEdges } from './lighting.js';
+// Kept answering from here for anything that imported it from here.
+export { doorLine };
 
 export const UVTT_EXTENSIONS = ['.dd2vtt', '.uvtt', '.df2vtt', '.json'];
 export const UVTT_METRES_PER_SQUARE = 1.5;
@@ -94,7 +97,12 @@ export function readUvtt(json) {
   const lights = (Array.isArray(src.lights) ? src.lights : []).slice(0, MAX_LIGHTS).map((l) => {
     const p = l && at(l.position);
     const range = Number(l && l.range);
-    return p && Number.isFinite(range) && range > 0 ? { x: p.x, y: p.y, range: Math.min(range, 100) } : null;
+    if (!p || !Number.isFinite(range) || range <= 0) return null;
+    // 'AARRGGBB', or 'RRGGBB' from the odd writer; anything else is lamp-warm.
+    const hex = typeof l.color === 'string' ? l.color.replace(/^#/, '') : '';
+    const colour = /^[0-9a-f]{8}$/i.test(hex) ? '#' + hex.slice(2).toLowerCase()
+      : /^[0-9a-f]{6}$/i.test(hex) ? '#' + hex.toLowerCase() : null;
+    return { x: p.x, y: p.y, range: Math.min(range, 100), colour };
   }).filter(Boolean);
   const env = src.environment && typeof src.environment === 'object' ? src.environment : {};
   const image = typeof src.image === 'string' ? src.image.replace(/^data:[^,]*,/, '') : '';
@@ -202,25 +210,27 @@ export function uvttToMap(u, { backdrop = null } = {}) {
     metresPerSquare: UVTT_METRES_PER_SQUARE,
     backdrop: backdrop ? { ...backdrop, x: 0, y: 0, w: u.cols, h: u.rows, grid: false } : null
   });
-  const light = {};
-  if (lighting !== 'clear') {
-    // What each light reaches: in range, and seen from it through the walls.
-    // A shut door stops it as a wall does, and the doors start as the file
-    // has them; the door's own square is lit, as it is seen from the room.
-    for (const l of u.lights) {
-      const at = { x: Math.min(cols - 1, Math.max(0, Math.floor(l.x))), y: Math.min(rows - 1, Math.max(0, Math.floor(l.y))) };
-      for (const c of visibleCells(m, at, l.range * UVTT_METRES_PER_SQUARE)) light[cellKey(c.x, c.y)] = 'clear';
-      light[cellKey(at.x, at.y)] = 'clear';
-    }
-    m = readMap({ ...m, light });
+  /* Each light comes in as a lamp on its square, with its reach and its
+     colour. A lamp lights what it can see (lampLight), so it stops at the
+     walls, and opening a door in play lets its light through. Two lights in
+     one square are one lamp with the longer reach. */
+  const markers = {};
+  for (const l of u.lights) {
+    const at = { x: Math.min(cols - 1, Math.max(0, Math.floor(l.x))), y: Math.min(rows - 1, Math.max(0, Math.floor(l.y))) };
+    const k = cellKey(at.x, at.y);
+    const radius = Math.min(LAMP_RADIUS_MAX, l.range);
+    if (markers[k] && markers[k].radius >= radius) continue;
+    markers[k] = { type: 'lamp', radius, ...(l.colour ? { colour: l.colour } : {}) };
   }
+  if (Object.keys(markers).length) m = readMap({ ...m, markers });
+  const light = lampLight(m).lit;
 
   const wallEdges = Object.values(walls).reduce((n, b) => n + (b & WALL_EAST ? 1 : 0) + (b & WALL_SOUTH ? 1 : 0), 0);
   return {
     map: m,
     notes: {
       cols: u.cols, rows: u.rows, walls: wallEdges, doors: doorCount, lights: u.lights.length,
-      lit: Object.keys(light).length, lighting
+      lit: lighting === 'clear' ? 0 : light.size, lighting
     }
   };
 }
@@ -253,49 +263,6 @@ export function uvttToMap(u, { backdrop = null } = {}) {
 
 const AMBIENT_FOR = { clear: 'ffffffff', dim: 'ff595959', smoke: 'ff595959', rain: 'ff595959', dark: 'ff141414' };
 const LIGHT_COLOUR = 'ffffe2b0';
-
-// Unit edges joined into the longest lines they make. `h` is keyed by the
-// left end of a horizontal unit edge, `v` by the top end of a vertical one.
-function joinEdges(h, v) {
-  const lines = [];
-  const run = (set, horizontal) => {
-    const byLine = new Map();
-    for (const k of set) {
-      const [x, y] = k.split(',').map(Number);
-      const line = horizontal ? y : x, at = horizontal ? x : y;
-      if (!byLine.has(line)) byLine.set(line, []);
-      byLine.get(line).push(at);
-    }
-    for (const [line, ats] of [...byLine.entries()].sort((a, b) => a[0] - b[0])) {
-      ats.sort((a, b) => a - b);
-      let from = ats[0], to = ats[0] + 1;
-      const push = () => lines.push(horizontal
-        ? [{ x: from, y: line }, { x: to, y: line }]
-        : [{ x: line, y: from }, { x: line, y: to }]);
-      for (let i = 1; i < ats.length; i++) {
-        if (ats[i] === to) { to++; continue; }
-        push(); from = ats[i]; to = ats[i] + 1;
-      }
-      push();
-    }
-  };
-  run(h, true);
-  run(v, false);
-  return lines;
-}
-
-// The line a door's leaf is drawn on, in squares.
-export function doorLine(map, x, y) {
-  const pl = doorPlacement(map, x, y);
-  if (!pl) return null;
-  if (pl.edge === 'n') return [{ x, y }, { x: x + 1, y }];
-  if (pl.edge === 's') return [{ x, y: y + 1 }, { x: x + 1, y: y + 1 }];
-  if (pl.edge === 'w') return [{ x, y }, { x, y: y + 1 }];
-  if (pl.edge === 'e') return [{ x: x + 1, y }, { x: x + 1, y: y + 1 }];
-  return pl.axis === 'ew'
-    ? [{ x: x + 0.5, y }, { x: x + 0.5, y: y + 1 }]
-    : [{ x, y: y + 0.5 }, { x: x + 1, y: y + 0.5 }];
-}
 
 // { file, notes }: the file to write, and what went into it.
 export function mapToUvtt(map, { image = '', pixelsPerGrid = 70 } = {}) {
@@ -345,6 +312,16 @@ export function mapToUvtt(map, { image = '', pixelsPerGrid = 70 } = {}) {
   }
 
   const lights = [];
+  // Every lamp that is on, as itself.
+  for (const [k, mk] of Object.entries(m.markers)) {
+    if (mk.type !== 'lamp' || mk.on === false || !floor[k]) continue;
+    const [x, y] = k.split(',').map(Number);
+    lights.push({
+      position: { x: x + 0.5, y: y + 0.5 }, range: mk.radius, intensity: 1,
+      color: 'ff' + String(mk.colour || '#ffd59a').slice(1), shadows: true
+    });
+  }
+  // And on a dim or dark deck, a light for each room's painted lit squares.
   if (m.lighting !== 'clear') {
     for (const room of roomsOf(m)) {
       const lit = room.keys.filter((k) => m.light[k] === 'clear').map((k) => k.split(',').map(Number));

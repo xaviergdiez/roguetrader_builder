@@ -19,7 +19,7 @@ import {
   setStartRoom, startPlay, playDoor, regionAt, coverAt,
   wearCover, detonateTank, turretAt, turretCells, setTurret, setDeckTurrets,
   spreadWarp, sealWarp, sanctified, placeVent, ventPartner, crawlThrough, ventField, VENT_REACH_SQUARES,
-  lightAt, lightingById, caughtBy, caughtText,
+  lightAt, lightingById, caughtBy, caughtText, lampLight, LAMP_COLOUR,
   WALL_EAST, WALL_SOUTH, edgeNear, hasWall, setWall, clearWallsAround
 } from './battlemap.js';
 import {
@@ -121,7 +121,9 @@ const PLAY_TOOLS = ['fog', 'start', 'contact', 'noise', 'light', 'trigger', 'are
 
 /* Markers that are part of the deck rather than laid on it mid-session: a
    click in play WORKS them (or leaves them be), it never lifts them. */
-const FIXTURES = new Set(['cogitator', 'turret', 'shrine', 'vent']);
+const FIXTURES = new Set(['cogitator', 'turret', 'shrine', 'vent', 'lamp']);
+// The colours a lamp can be given from the menu.
+const LAMP_COLOURS = [['#ffd59a', 'Lamp-warm'], ['#f4f1e8', 'White'], ['#ff5a3c', 'Red (alarm)'], ['#7ee08a', 'Green'], ['#7fb8ff', 'Blue']];
 const FACINGS = ['North', 'North-east', 'East', 'South-east', 'South', 'South-west', 'West', 'North-west'];
 const toolsOf = (tab) => MODES.filter((x) => (tab === 'play' ? PLAY_TOOLS : BUILD_TOOLS).includes(x.id));
 
@@ -528,6 +530,48 @@ function drawVent(ctx, x0, y0, px, tok) {
   ctx.lineWidth = Math.max(1.5, px * 0.05);
   ctx.strokeRect(x0 + px * 0.12, y0 + px * 0.12, px * 0.76, px * 0.76);
 }
+
+/* A lamp on the deck: a brass collar with the light in it, glowing in its
+   own colour when on and dead grey when off. */
+function drawLampFixture(ctx, x0, y0, px, mk) {
+  const cx = x0 + px / 2, cy = y0 + px / 2;
+  const r = px * 0.2;
+  ctx.save();
+  ctx.fillStyle = '#2a2620';
+  ctx.beginPath(); ctx.arc(cx, cy, r * 1.35, 0, Math.PI * 2); ctx.fill();
+  ctx.strokeStyle = '#b08d4a';
+  ctx.lineWidth = Math.max(1.2, px * 0.04);
+  ctx.stroke();
+  if (mk.on !== false) {
+    ctx.shadowColor = mk.colour || '#ffd59a';
+    ctx.shadowBlur = px * 0.35;
+    const g = ctx.createRadialGradient(cx, cy, 0, cx, cy, r);
+    g.addColorStop(0, '#ffffff');
+    g.addColorStop(0.45, mk.colour || '#ffd59a');
+    g.addColorStop(1, mk.colour || '#ffd59a');
+    ctx.fillStyle = g;
+  } else {
+    ctx.fillStyle = '#4a4d52';
+  }
+  ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2); ctx.fill();
+  ctx.restore();
+}
+
+/* How dark the deck's own light is drawn, when the GM asks for it to be
+   (showDark). Clear is never darkened. */
+const DARK_ALPHA = { dim: 0.42, smoke: 0.38, rain: 0.34, dark: 0.78 };
+let darkCanvas = null;
+
+const polyPath = (ctx, poly, px) => {
+  ctx.beginPath();
+  poly.forEach((p, i) => (i ? ctx.lineTo(p.x * px, p.y * px) : ctx.moveTo(p.x * px, p.y * px)));
+  ctx.closePath();
+};
+
+const hexAlpha = (hex, a) => {
+  const h = String(hex || '#ffd59a').replace('#', '');
+  return `rgba(${parseInt(h.slice(0, 2), 16)},${parseInt(h.slice(2, 4), 16)},${parseInt(h.slice(4, 6), 16)},${a})`;
+};
 
 /* The light a square was painted with, over everything standing in it. Only
    painted squares are drawn: the deck's own light is a number for the dice,
@@ -2296,6 +2340,12 @@ export default function BattleMap({
       // A thing with a handout tied to it, once the party can see it, is
       // worked rather than walked into: its handout goes up.
       if (tied && (!shown || shown[k])) { setHandoutUp(tied); return; }
+      // A lamp is switched off and on: the party shoots it out, or finds
+      // the switch.
+      if (m.markers[k] && m.markers[k].type === 'lamp') {
+        patch({ markers: { ...m.markers, [k]: { ...m.markers[k], on: m.markers[k].on === false } } });
+        return;
+      }
       // A turret is switched off and on, as a terminal is got into.
       const tur = turretAt(m, pos);
       if (tur) { patch(setTurret(m, pos, { state: tur.state === 'active' ? 'off' : 'active' })); return; }
@@ -3472,9 +3522,72 @@ export default function BattleMap({
         });
       });
 
+      /* 5b. LIGHT. Each lamp's glow, in its own colour, filling only what
+         the lamp can see (lampLight): walls and shut doors throw hard
+         shadows. And when the GM has asked for the deck's dark to be drawn,
+         the unlit deck is shaded and the lamps and the squares painted lit
+         are cut out of the shade, softly at the edge of each lamp's reach. */
+      // Not in a clean picture for another program: it lights the deck itself
+      // from the lamps the file carries.
+      const darkA = m.showDark && !clean ? DARK_ALPHA[m.lighting] : 0;
+      let anyLamp = false;
+      for (const k in m.markers) if (m.markers[k].type === 'lamp') { anyLamp = true; break; }
+      const ll = anyLamp || darkA ? lampLight(m) : null;
+      if (darkA && typeof document !== 'undefined') {
+        const W = Math.max(1, Math.ceil(frame.width)), H = Math.max(1, Math.ceil(frame.height));
+        if (!darkCanvas) darkCanvas = document.createElement('canvas');
+        if (darkCanvas.width !== W || darkCanvas.height !== H) { darkCanvas.width = W; darkCanvas.height = H; }
+        const g = darkCanvas.getContext('2d');
+        g.setTransform(1, 0, 0, 1, 0, 0);
+        g.globalCompositeOperation = 'source-over';
+        g.clearRect(0, 0, W, H);
+        g.fillStyle = `rgba(3,5,9,${darkA})`;
+        g.fillRect(0, 0, W, H);
+        g.setTransform(z, 0, 0, z, -frame.left, -frame.top);
+        g.globalCompositeOperation = 'destination-out';
+        g.fillStyle = '#000';
+        each(m.light, (cx, cy, id) => { if (id === 'clear') g.fillRect(cx * px, cy * px, px, px); });
+        for (const L of ll.lamps) {
+          g.save();
+          polyPath(g, L.poly, px);
+          g.clip();
+          const ox = (L.x + 0.5) * px, oy = (L.y + 0.5) * px, R = L.radius * px;
+          const grad = g.createRadialGradient(ox, oy, 0, ox, oy, R);
+          grad.addColorStop(0, 'rgba(0,0,0,1)');
+          grad.addColorStop(0.6, 'rgba(0,0,0,0.92)');
+          grad.addColorStop(1, 'rgba(0,0,0,0)');
+          g.fillStyle = grad;
+          g.fillRect(ox - R, oy - R, R * 2, R * 2);
+          g.restore();
+        }
+        g.globalCompositeOperation = 'source-over';
+        ctx.save();
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        ctx.drawImage(darkCanvas, 0, 0);
+        ctx.restore();
+      }
+      if (ll && !clean) {
+        for (const L of ll.lamps) {
+          const ox = (L.x + 0.5) * px, oy = (L.y + 0.5) * px, R = L.radius * px;
+          if (ox + R < c0 * px || ox - R > (c1 + 1) * px || oy + R < r0 * px || oy - R > (r1 + 1) * px) continue;
+          ctx.save();
+          polyPath(ctx, L.poly, px);
+          ctx.clip();
+          ctx.globalCompositeOperation = 'screen';
+          const grad = ctx.createRadialGradient(ox, oy, 0, ox, oy, R);
+          grad.addColorStop(0, hexAlpha(L.colour, darkA ? 0.34 : 0.26));
+          grad.addColorStop(0.5, hexAlpha(L.colour, darkA ? 0.14 : 0.1));
+          grad.addColorStop(1, hexAlpha(L.colour, 0));
+          ctx.fillStyle = grad;
+          ctx.fillRect(ox - R, oy - R, R * 2, R * 2);
+          ctx.restore();
+        }
+      }
+
       // 6. Markers.
       each(m.markers, (cx, cy, mk) => {
         const mx = cx * px + px / 2, my = cy * px + px / 2;
+        if (mk.type === 'lamp') { drawLampFixture(ctx, cx * px, cy * px, px, mk); return; }
         if (mk.type === 'cogitator') {
           withContactShadow(ctx, px, z, () => drawTerminal(ctx, cx * px, cy * px, px, mk.state, tokenAt('cover', 'machinery', null, cx, cy)));
           return;
@@ -4496,12 +4609,12 @@ export default function BattleMap({
     patch({
       cols: im.cols, rows: im.rows, metresPerSquare: im.metresPerSquare, lighting: im.lighting,
       floor: im.floor, walls: im.walls, doors: im.doors, light: im.light, backdrop: im.backdrop,
-      ground: {}, cover: {}, hazards: {}, obscuring: {}, markers: {}, contacts: {},
+      ground: {}, cover: {}, hazards: {}, obscuring: {}, markers: im.markers, contacts: {},
       explored: {}, mapped: {}, viewpoint: null, start: null, customTexture: null
     });
     const lit = notes.lighting !== 'clear'
-      ? ` Its light is ${notes.lighting === 'dark' ? 'Total Darkness' : 'Fog, Mist or Shadow'} for the dice, with the ${notes.lit} squares its ${notes.lights} light${notes.lights === 1 ? '' : 's'} reach painted lit.`
-      : '';
+      ? ` Its light is ${notes.lighting === 'dark' ? 'Total Darkness' : 'Fog, Mist or Shadow'} for the dice, and its ${notes.lights} light${notes.lights === 1 ? ' is a lamp' : 's are lamps'} lighting ${notes.lit} squares past the walls.`
+      : (notes.lights ? ` Its ${notes.lights} light${notes.lights === 1 ? ' is a lamp' : 's are lamps'}.` : '');
     setPicNote(`${file.name}: ${notes.cols}\u00d7${notes.rows} squares, ${notes.walls} wall edges and ${notes.doors} door${notes.doors === 1 ? '' : 's'}.`
       + lit
       + ` A square is ${UVTT_METRES_PER_SQUARE} m, because these maps are drawn five feet to the square; change it under Grid if you read them otherwise.`
@@ -5322,6 +5435,15 @@ export default function BattleMap({
           patch({ markers });
         }))
     ]);
+    if (mkHere && mkHere.type === 'lamp') {
+      const setLamp = (ch) => patch({ markers: { ...m.markers, [hereKey]: { ...mkHere, ...ch } } });
+      add('h-lamp', 'This lamp', [
+        radio('lamp-on', 'Lit', mkHere.on !== false, () => setLamp({ on: true })),
+        radio('lamp-off', 'Out', mkHere.on === false, () => setLamp({ on: false }))
+      ]);
+      add('h-lamp-r', 'Its reach', [3, 4, 6, 8, 12, 20].map((n) => radio('lr' + n, `${n} squares`, mkHere.radius === n, () => setLamp({ radius: n }))));
+      add('h-lamp-c', 'Its colour', LAMP_COLOURS.map(([hex, name]) => radio('lc' + hex, name, (mkHere.colour || LAMP_COLOUR) === hex, () => setLamp({ colour: hex }))));
+    }
     if (mkHere && Number.isFinite(mkHere.bonus)) {
       add('h-bonus', 'Bonus to hit this target', [5, 10, 20].map((n) => radio('bn' + n, `+${n}`, mkHere.bonus === n, () => {
         patch({ markers: { ...m.markers, [hereKey]: { ...mkHere, bonus: n } } });
@@ -6144,6 +6266,10 @@ export default function BattleMap({
                 {LIGHTING_PRESETS.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
               </select>
             </label>
+            <label className="rt-bm-num" title="Shade the deck by its own light, with the lamps and the squares painted lit cut out of the shade. Off, the light is for the dice only.">
+              <input type="checkbox" checked={m.showDark} disabled={m.lighting === 'clear'}
+                onChange={(e) => patch({ showDark: e.target.checked })} /><span>Draw the dark</span>
+            </label>
             <label className="rt-bm-num">
               <span>Zoom %</span>
               {/* Typed, not picked: a GM matching the deck to a projector wants
@@ -6632,6 +6758,14 @@ export default function BattleMap({
               down every turret on the deck.
             </span>
           )}
+          {markerType === 'lamp' && (
+            <span className="rt-bm-hint">
+              A light {'\u2014'} 6 squares unless you change it {'\u2014'} that lights only what it can see:
+              walls and shut doors throw shadows, an open door lets the light through. On a dim or dark deck
+              what it lights counts as clear for the dice. Right-click it for its reach and colour; in play a
+              click puts it out or lights it.
+            </span>
+          )}
           {markerType === 'shrine' && (
             <span className="rt-bm-hint">
               Sanctified ground for 3 m round it, drawn in gold. A warp rift cannot spread onto it.
@@ -6792,6 +6926,13 @@ export default function BattleMap({
                 // explored opens on that room, the way publishing does.
                 ? (m.start && Object.keys(m.explored).length === 0 ? startPlay(m) : { fog: true })
                 : { fog: false })} /><span>Fog of war</span>
+          </label>
+          <label className="rt-bm-num" title="Rooms: a click lights the whole place, to its doorways. Line of sight: only what the party can see from where it stands, past walls, shut doors and the dark (lamps light the way).">
+            <span>Lifts by</span>
+            <select value={m.sight} onChange={(e) => patch({ sight: e.target.value })}>
+              <option value="rooms">Rooms</option>
+              <option value="sight">Line of sight</option>
+            </select>
           </label>
           {m.start && (
             <button type="button" className="rt-btn"
@@ -7097,6 +7238,8 @@ export default function BattleMap({
             </>
           )}
           {menuItem({ key: 'fog', label: 'Fog of war', checked: m.fog, run: () => patch({ fog: !m.fog }) })}
+          {m.fog && menuItem({ key: 'sight', label: 'Fog lifts by line of sight', checked: m.sight === 'sight', run: () => patch({ sight: m.sight === 'sight' ? 'rooms' : 'sight' }) })}
+          {m.lighting !== 'clear' && menuItem({ key: 'dark', label: 'Draw the dark', checked: m.showDark, run: () => patch({ showDark: !m.showDark }) })}
           {menuItem({ key: 'motion', label: 'Moving effects', checked: m.motion, run: () => patch({ motion: !m.motion }) })}
           <div className="rt-bm-menu-sep" />
           <div className="rt-bm-menu-icons">

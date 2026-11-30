@@ -28,6 +28,7 @@
 
 import { rangeBand, RANGE_MODIFIERS, parseWeaponStats } from './groundcombat.js';
 import { spriteRole } from './spritesheet.js';
+import { visibilityPolygon, insidePolygon, joinEdges } from './lighting.js';
 import { readBackdrop } from './backdrop.js';
 import { readTriggers, rearmAll } from './triggers.js';
 import { readAreas } from './areas.js';
@@ -375,6 +376,14 @@ export const EMPTY_MAP = {
   hazards: {},          // { 'x,y': hazardTypeId } — dangerous to stand in
   obscuring: {},        // { 'x,y': densityId } — foliage and smoke, see OBSCURING
   lighting: 'clear',    // see LIGHTING_PRESETS
+  /* Whether the deck's own dark is drawn: off, the light is a number for the
+     dice and nothing more (a projected deck stays readable); on, the unlit
+     deck is shaded and the lamps cut their light out of it. */
+  showDark: false,
+  /* How the fog lifts. 'rooms': a place at a time, to its doorways, as a
+     crawl with miniatures has always gone. 'sight': only what the party can
+     see from where it stands, past walls, shut doors and the dark. */
+  sight: 'rooms',
   markers: {},          // { 'x,y': { type, label } } — scenery
   // Fog of war. `explored` is what the party has seen; `fog` is whether the
   // map is drawn with it. The two are separate so turning fog off to check
@@ -718,8 +727,15 @@ export const MARKER_TYPES = [
   // Holy ground round it: a warp rift cannot spread into it. See sanctified.
   { id: 'shrine', name: 'Shrine (sanctified ground)', colour: '#f1c40f' },
   // One end of a crawlway. Two vents share a `pair` and lead to each other.
-  { id: 'vent', name: 'Vent / crawlway', colour: '#95a5a6' }
+  { id: 'vent', name: 'Vent / crawlway', colour: '#95a5a6' },
+  // A point light: it lights what it can see out to its reach, walls and
+  // shut doors casting shadows. See LAMP_* and lampLight.
+  { id: 'lamp', name: 'Lamp (point light)', colour: '#ffd59a' }
 ];
+// A lamp's reach in squares, and the warm light it gives unless told.
+export const LAMP_RADIUS = 6;
+export const LAMP_RADIUS_MAX = 30;
+export const LAMP_COLOUR = '#ffd59a';
 export const markerTypeById = (id) => MARKER_TYPES.find((m) => m.id === id) || MARKER_TYPES[0];
 /* A cogitator terminal's state: locked, accessed, or burnt out. Declared up
    here beside the marker kinds because readMap reads it, and readMap runs
@@ -991,6 +1007,12 @@ export function readMap(m) {
         rec.rangeM = Number.isFinite(r) && r > 0 ? Math.min(1000, Math.round(r)) : TURRET_WEAPON.rangeM;
       }
       if (rec.type === 'vent') rec.pair = typeof v.pair === 'string' && v.pair ? v.pair.slice(0, 24) : null;
+      if (rec.type === 'lamp') {
+        const r = Number(v.radius);
+        rec.radius = Number.isFinite(r) && r > 0 ? Math.min(LAMP_RADIUS_MAX, Math.round(r * 2) / 2) : LAMP_RADIUS;
+        rec.colour = typeof v.colour === 'string' && /^#[0-9a-f]{6}$/i.test(v.colour) ? v.colour.toLowerCase() : LAMP_COLOUR;
+        rec.on = v.on !== false;
+      }
       // Only a number that means something rides along: a target's bonus.
       const bonus = Number(v.bonus);
       if (v.bonus != null && Number.isFinite(bonus)) {
@@ -1020,6 +1042,8 @@ export function readMap(m) {
     mmPerSquare: int(src.mmPerSquare, EMPTY_MAP.mmPerSquare, 5, 100),
     fog: Boolean(src.fog),
     lighting: lightingById(src.lighting).id,
+    showDark: Boolean(src.showDark),
+    sight: src.sight === 'sight' ? 'sight' : 'rooms',
     /* Only ever an image data URL, and bounded. It rides along in the saved
        deck, so an oversized one would quietly bloat every read and write of
        the GM's library; and a non-data URL here would let a saved document
@@ -1294,7 +1318,9 @@ export function regionsAroundDoor(map, pos) {
 export function revealArea(map, pos) {
   const m = readMap(map);
   const explored = { ...m.explored };
-  for (const c of regionAt(m, pos)) explored[cellKey(c.x, c.y)] = true;
+  // By sight, only what can be seen from there; by rooms, the whole place.
+  if (m.sight === 'sight') for (const k of seenFrom(m, pos)) explored[k] = true;
+  else for (const c of regionAt(m, pos)) explored[cellKey(c.x, c.y)] = true;
   return explored;
 }
 
@@ -1818,8 +1844,12 @@ export function ventField(map) {
 export function lightAt(map, pos) {
   const m = readMap(map);
   if (!pos) return lightingById(m.lighting);
-  const own = m.light[cellKey(pos.x, pos.y)];
-  return lightingById(own || m.lighting);
+  const k = cellKey(pos.x, pos.y);
+  const own = m.light[k];
+  if (own) return lightingById(own);
+  // A lamp that can see the square lights it, whatever the deck's own dark.
+  if (m.lighting !== 'clear' && lampLight(m).lit.has(k)) return lightingById('clear');
+  return lightingById(m.lighting);
 }
 
 /* ------------------------- starting and running a crawl -------------------------
@@ -1939,6 +1969,13 @@ export function playDoor(map, pos, to = null) {
     const near = sides.filter((c) => reach.has(cellKey(c.x, c.y)));
     if (near.length) patch.viewpoint = near[0];
     else if (sides.length) patch.viewpoint = sides[0];
+  }
+  /* BY SIGHT, the room beyond is only what the party sees through the
+     doorway from where it now stands: the door, and a wedge of the room. */
+  if (m.sight === 'sight' && patch.viewpoint) {
+    const seen = { ...m.explored, [cellKey(pos.x, pos.y)]: true };
+    for (const k of seenFrom(opened, patch.viewpoint)) seen[k] = true;
+    patch.explored = seen;
   }
   return patch;
 }
@@ -2510,6 +2547,140 @@ export function doorPlacement(map, x, y) {
   const ns = (open(0, -1) ? 1 : 0) + (open(0, 1) ? 1 : 0);
   const ew = (open(-1, 0) ? 1 : 0) + (open(1, 0) ? 1 : 0);
   return { edge: null, axis: ew > ns ? 'ew' : 'ns' };
+}
+
+// The line a door's leaf is drawn on, in squares: the side of its square for
+// a door in a doorway, across its middle otherwise (see doorPlacement).
+export function doorLine(map, x, y) {
+  const pl = doorPlacement(map, x, y);
+  if (!pl) return null;
+  if (pl.edge === 'n') return [{ x, y }, { x: x + 1, y }];
+  if (pl.edge === 's') return [{ x, y: y + 1 }, { x: x + 1, y: y + 1 }];
+  if (pl.edge === 'w') return [{ x, y }, { x, y: y + 1 }];
+  if (pl.edge === 'e') return [{ x: x + 1, y }, { x: x + 1, y: y + 1 }];
+  return pl.axis === 'ew'
+    ? [{ x: x + 0.5, y }, { x: x + 0.5, y: y + 1 }]
+    : [{ x, y: y + 0.5 }, { x: x + 1, y: y + 0.5 }];
+}
+
+/* ----------------------------- light and shadow -----------------------------
+
+   WHAT STOPS LIGHT, as lines in squares (lighting.js does the geometry):
+   every edge of deck facing no deck, every thin wall, the leaf of every door
+   that is shut (a viewport with its shutters up lets light through, as it
+   lets sight through), and the outline of cover that stands head-high.
+   Joined end to end, so a hull is a few long lines rather than hundreds of
+   short ones. Remembered by the layers it was made from, so a deck redrawn
+   sixty times a second works it out once per change. */
+const SEGMENT_CACHE = new WeakMap();
+export function sightSegments(map) {
+  const m = readMap(map);
+  const hit = SEGMENT_CACHE.get(m.floor);
+  if (hit && hit.walls === m.walls && hit.doors === m.doors && hit.cover === m.cover) return hit.segments;
+  const floor = m.floor;
+  const h = new Set(), v = new Set();
+  for (const k of Object.keys(floor)) {
+    const [x, y] = k.split(',').map(Number);
+    const closed = (dx, dy) => !floor[cellKey(x + dx, y + dy)] || wallBetween(m, x, y, dx, dy);
+    if (closed(0, -1)) h.add(cellKey(x, y));
+    if (closed(0, 1)) h.add(cellKey(x, y + 1));
+    if (closed(-1, 0)) v.add(cellKey(x, y));
+    if (closed(1, 0)) v.add(cellKey(x + 1, y));
+  }
+  for (const [k, c] of Object.entries(m.cover)) {
+    const r = readCover(c);
+    const t = r && coverById(r.id);
+    if (!t || !t.blocksSight || !floor[k]) continue;
+    const [x, y] = k.split(',').map(Number);
+    h.add(cellKey(x, y)); h.add(cellKey(x, y + 1));
+    v.add(cellKey(x, y)); v.add(cellKey(x + 1, y));
+  }
+  const segments = joinEdges(h, v);
+  for (const [k, d] of Object.entries(m.doors)) {
+    if (!floor[k] || !doorBlocks(d.state)) continue;
+    const [x, y] = k.split(',').map(Number);
+    const line = doorLine(m, x, y);
+    if (line) segments.push(line);
+  }
+  SEGMENT_CACHE.set(m.floor, { walls: m.walls, doors: m.doors, cover: m.cover, segments });
+  return segments;
+}
+
+/* THE LAMPS. Each lamp that is on lights the polygon it can see out to its
+   reach; `lit` is every deck square whose centre falls inside one, which is
+   what lightAt counts as lit for the dice. `lamps` carries each lamp's
+   polygon for drawing. Remembered against the layers it read. */
+const LAMP_CACHE = new WeakMap();
+export function lampLight(map) {
+  const m = readMap(map);
+  const segments = sightSegments(m);
+  const hit = LAMP_CACHE.get(m.markers);
+  if (hit && hit.segments === segments && hit.floor === m.floor) return hit.value;
+  const lamps = [];
+  const lit = new Set();
+  for (const [k, mk] of Object.entries(m.markers)) {
+    if (mk.type !== 'lamp' || mk.on === false || !m.floor[k]) continue;
+    const [x, y] = k.split(',').map(Number);
+    const o = { x: x + 0.5, y: y + 0.5 };
+    const radius = mk.radius || LAMP_RADIUS;
+    const poly = visibilityPolygon(segments, o, radius);
+    lamps.push({ key: k, x, y, radius, colour: mk.colour || LAMP_COLOUR, poly });
+    const r = Math.ceil(radius);
+    for (let cy = y - r; cy <= y + r; cy++) {
+      for (let cx = x - r; cx <= x + r; cx++) {
+        const ck = cellKey(cx, cy);
+        if (lit.has(ck) || !m.floor[ck]) continue;
+        const c = { x: cx + 0.5, y: cy + 0.5 };
+        if (Math.hypot(c.x - o.x, c.y - o.y) <= radius && insidePolygon(poly, c)) lit.add(ck);
+      }
+    }
+    lit.add(k);
+  }
+  const value = { lamps, lit };
+  LAMP_CACHE.set(m.markers, { segments, floor: m.floor, value });
+  return value;
+}
+
+/* ------------------------------- line of sight -------------------------------
+
+   How far the party sees in the deck's own light, in squares. Clear, as far
+   as the line goes; fog, smoke or rain, eight squares (16 m on the default
+   grid, about where Rogue Trader starts calling a shot into poor visibility
+   a real problem); total dark, the square next door and no further. A lit
+   square, painted or under a lamp, is seen from any distance the line
+   reaches, which is the point of a lamp in the dark. */
+export const SIGHT_SQUARES = { clear: 40, dim: 8, smoke: 8, rain: 8, dark: 1.5 };
+
+/* What the party sees from a square: every deck square a clear line reaches
+   within its sight in the deck's light, plus lit squares further out that a
+   clear line still reaches. Shut doors are seen, not seen past. Keys. */
+export function seenFrom(map, pos) {
+  const m = readMap(map);
+  const out = new Set();
+  if (!pos || !m.floor[cellKey(pos.x, pos.y)]) return out;
+  out.add(cellKey(pos.x, pos.y));
+  const sight = SIGHT_SQUARES[m.lighting] || SIGHT_SQUARES.clear;
+  const far = SIGHT_SQUARES.clear;
+  const lamps = m.lighting === 'clear' ? null : lampLight(m).lit;
+  const x0 = Math.max(0, Math.floor(pos.x - far)), x1 = Math.min(m.cols - 1, Math.ceil(pos.x + far));
+  const y0 = Math.max(0, Math.floor(pos.y - far)), y1 = Math.min(m.rows - 1, Math.ceil(pos.y + far));
+  for (let y = y0; y <= y1; y++) {
+    for (let x = x0; x <= x1; x++) {
+      const k = cellKey(x, y);
+      if (out.has(k) || !m.floor[k]) continue;
+      const d = Math.hypot(x - pos.x, y - pos.y);
+      if (d > far) continue;
+      if (d > sight) {
+        const lit = m.light[k] === 'clear' || (lamps && lamps.has(k) && !m.light[k]);
+        if (!lit) continue;
+      }
+      const b = walkLine(m, pos, { x, y });
+      // A shut door stopping the line on its own square is the door being
+      // seen; anything stopping it short of the square is the square hidden.
+      if (!b || (b.x === x && b.y === y)) out.add(k);
+    }
+  }
+  return out;
 }
 
 /* A step from one square to the next on a line, diagonals included. A

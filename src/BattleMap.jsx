@@ -28,7 +28,7 @@ import {
 import {
   deckMoves, MOTION_FRAME_MS, VIDEO_FRAME_MS, MOTION_MAX_SQUARES, rainStreaks, drift, flicker, sparkArc, rush
 } from './motion.js';
-import { putLocalFile } from './localfiles.js';
+import { putLocalFile, getLocalFile } from './localfiles.js';
 import {
   AREA_COLOURS, areaColour, newArea, areaById, areaAt, paintArea, updateArea, removeArea, labelCell, areasForTable
 } from './areas.js';
@@ -45,6 +45,8 @@ import { measureMedia } from './measureMedia.js';
 import { readUvtt, uvttToMap, mapToUvtt, UVTT_METRES_PER_SQUARE } from './uvtt.js';
 import { runFrames, reveal } from './gsapcdn.js';
 import { drawDoor } from './doorart.js';
+import { PROP_TYPES, PROP_GROUPS, PROP_SHEETS, propTypeById, readProp, propAt, propSquares, newPropId, PROP_TURN, PROP_STEP, PROP_SCALE_MIN, PROP_SCALE_MAX } from './props.js';
+import { drawPropArt } from './propart.js';
 import { wallLook, thinSides, floorRooms, roomTileTransform, noiseTile, grimeStrength, deckOutline } from './maplook.js';
 import {
   TRIGGER_WHEN, TRIGGER_DOORS, newTrigger, triggerById, triggerAt, paintTrigger, updateTrigger, rearmAll, anyArmed
@@ -91,6 +93,7 @@ const MODES = [
   { id: 'door', label: 'Door', icon: 'door' },
   { id: 'wall', label: 'Thin wall', icon: 'wall' },
   { id: 'cover', label: 'Cover', icon: 'cover' },
+  { id: 'prop', label: 'Props', icon: 'prop' },
   { id: 'hazard', label: 'Hazard', icon: 'hazard' },
   { id: 'obscure', label: 'Foliage / smoke', icon: 'foliage' },
   { id: 'light', label: 'Light', icon: 'light' },
@@ -116,7 +119,7 @@ const MODES = [
    deck. It lives on Play only. */
 /* Light is on both: a deck is built with its dark corridors, and the lumens
    go out mid-session. */
-const BUILD_TOOLS = ['sketch', 'stamp', 'paint', 'ground', 'erase', 'door', 'wall', 'cover', 'hazard', 'obscure', 'light', 'marker', 'trigger', 'area', 'measure'];
+const BUILD_TOOLS = ['sketch', 'stamp', 'paint', 'ground', 'erase', 'door', 'wall', 'cover', 'prop', 'hazard', 'obscure', 'light', 'marker', 'trigger', 'area', 'measure'];
 const PLAY_TOOLS = ['fog', 'start', 'contact', 'noise', 'light', 'trigger', 'area', 'overlay', 'measure'];
 
 /* Markers that are part of the deck rather than laid on it mid-session: a
@@ -235,6 +238,7 @@ const ICONS = {
   sketch: <><path d="M4 20l4-1 11-11-3-3L5 16z" /><path d="M14 6l3 3" /></>,
   picture: <><rect x="3" y="5" width="18" height="14" /><path d="M3 16l5-5 4 4 3-3 6 6" /><circle cx="16" cy="9" r="1.5" /></>,
   cover: <><rect x="4" y="5" width="16" height="14" /><path d="M4 5l16 14M20 5L4 19" /></>,
+  prop: <><rect x="4" y="9" width="16" height="6" rx="1" /><path d="M6 15v4M18 15v4M6 9V6h12v3" /></>,
   hazard: <><path d="M12 3l10 18H2z" /><path d="M12 10v5M12 18v.5" /></>,
   foliage: <><path d="M7 18a4 4 0 010-8 5 5 0 019.5-1A4.5 4.5 0 0117 18z" /></>,
   contact: <><circle cx="12" cy="12" r="2" fill="currentColor" /><circle cx="12" cy="12" r="6" /><circle cx="12" cy="12" r="10" /></>,
@@ -1185,6 +1189,19 @@ export default function BattleMap({
   const [tileId, setTileId] = useToolOption(shared, 'tileId', 'corridor_1x5');
   const [rotation, setRotation] = useToolOption(shared, 'rotation', 0);
   const [markerType, setMarkerType] = useToolOption(shared, 'markerType', 'objective');
+  // The Props tool: what is laid next, turned and sized; and the prop in hand.
+  const [propType, setPropType] = useToolOption(shared, 'propType', 'pew');
+  const [propRot, setPropRot] = useToolOption(shared, 'propRot', 0);
+  const [propScale, setPropScale] = useToolOption(shared, 'propScale', 1);
+  const [propSel, setPropSel] = useState(null);
+  const [propPainted, setPropPainted] = useToolOption(shared, 'propPainted', true);
+  const [propSheetBusy, setPropSheetBusy] = useState(false);
+  const [propNote, setPropNote] = useState('');
+  const propDragRef = useRef(null);
+  const propKeyRef = useRef(null);
+  // Painted prop sheets, cut, per ground: { [themeId]: { [propId]: canvas } }.
+  const propArtRef = useRef({});
+  const [propArtTick, setPropArtTick] = useState(0);
   const [brush, setBrush] = useToolOption(shared, 'brush', 1);
   // How big a cloud the right-click menu lays: smoke is an area, and one square
   // of it is no smoke at all. Apart from the brush so changing one is not
@@ -2110,6 +2127,146 @@ export default function BattleMap({
     return () => w.removeEventListener('mouseup', up);
   }, [mode, win]);
 
+  /* THE PROPS TOOL. A press on a prop takes it in hand and drags it (Alt
+     drags a copy); a press on open deck lays the prop chosen, turned and
+     sized as set, and takes that in hand. The prop in hand turns with [ and ]
+     (Shift for a quarter turn), grows and shrinks with = and -, and goes
+     with Delete. Positions snap to the quarter square. */
+  const snapQ = (v) => Math.round(v / PROP_STEP) * PROP_STEP;
+  const pressProp = (f, copy = false) => {
+    if (!f) return;
+    const hit = propAt(m.props, f);
+    if (hit) {
+      let held = hit;
+      if (copy) {
+        held = { ...hit, id: newPropId() };
+        patch({ props: [...m.props, held] });
+      }
+      setPropSel(held.id);
+      startPropDrag(held, f);
+      return;
+    }
+    // Laid on the deck, not in the void beside it.
+    if (Object.keys(m.floor).length && !m.floor[Math.floor(f.x) + ',' + Math.floor(f.y)]) { setPropSel(null); return; }
+    const p = readProp({ id: newPropId(), type: propType, x: f.x, y: f.y, rot: propRot, scale: propScale }, m.cols, m.rows);
+    if (!p) return;
+    patch({ props: [...m.props, p] });
+    setPropSel(p.id);
+  };
+  const dragPropRef = useRef(null);
+  dragPropRef.current = (ev) => {
+    const d = propDragRef.current;
+    const f = fracFromEvent(ev);
+    if (!d || !f) return;
+    const x = snapQ(d.start.x + f.x - d.from.x), y = snapQ(d.start.y + f.y - d.from.y);
+    const cur = mapRef.current.props;
+    const now = cur.find((p) => p.id === d.id);
+    if (!now || (now.x === x && now.y === y)) return;
+    patch({ props: cur.map((p) => (p.id === d.id ? { ...p, x: Math.max(0, Math.min(m.cols, x)), y: Math.max(0, Math.min(m.rows, y)) } : p)) });
+  };
+  const startPropDrag = (prop, from) => {
+    propDragRef.current = { id: prop.id, from, start: { x: prop.x, y: prop.y } };
+    const w = win || window;
+    const move = (ev) => { if (propDragRef.current) dragPropRef.current(ev); };
+    const up = () => {
+      propDragRef.current = null;
+      gestureRef.current = false;
+      w.removeEventListener('mousemove', move);
+      w.removeEventListener('mouseup', up);
+    };
+    w.addEventListener('mousemove', move);
+    w.addEventListener('mouseup', up);
+  };
+  const changeProp = (id, fn) => {
+    const cur = mapRef.current.props;
+    patch({ props: cur.map((p) => (p.id === id ? readProp(fn(p), m.cols, m.rows) || p : p)) });
+    gestureRef.current = false;
+  };
+  const removeProp = (id) => {
+    patch({ props: mapRef.current.props.filter((p) => p.id !== id) });
+    gestureRef.current = false;
+    if (propSel === id) setPropSel(null);
+  };
+  propKeyRef.current = (k, e) => {
+    if (mode !== 'prop' || tab !== 'build' || !propSel) return false;
+    if (!m.props.some((p) => p.id === propSel)) return false;
+    const turn = e.shiftKey ? 90 : PROP_TURN;
+    if (k === '[' || k === '{') { changeProp(propSel, (p) => ({ ...p, rot: p.rot - turn })); return true; }
+    if (k === ']' || k === '}') { changeProp(propSel, (p) => ({ ...p, rot: p.rot + turn })); return true; }
+    if (k === '=' || k === '+') { changeProp(propSel, (p) => ({ ...p, scale: p.scale + 0.25 })); return true; }
+    if (k === '-' || k === '_') { changeProp(propSel, (p) => ({ ...p, scale: p.scale - 0.25 })); return true; }
+    if (k === 'delete' || k === 'backspace') { removeProp(propSel); return true; }
+    if (k === 'escape') { setPropSel(null); return true; }
+    return false;
+  };
+
+  /* PAINTED PROPS: the two sheets of sixteen painted for a ground (one image
+     each, so they share a light and a wear), kept in this browser and cut by
+     position. */
+  const propSheetKey = (gid, i) => `propsheet:${gid}:${i}`;
+  const propGrounds = useMemo(() => {
+    const ids = new Set();
+    for (const p of m.props) ids.add(m.ground[Math.floor(p.x) + ',' + Math.floor(p.y)] || m.theme);
+    return [...ids].sort().join('|');
+  }, [m.props, m.ground, m.theme]);
+  useEffect(() => {
+    let gone = false;
+    (async () => {
+      for (const gid of propGrounds ? propGrounds.split('|') : []) {
+        if (propArtRef.current[gid]) continue;
+        const cut = {};
+        for (let i = 0; i < PROP_SHEETS.length; i++) {
+          const rec = await getLocalFile(propSheetKey(gid, i)).catch(() => null);
+          if (!rec || !rec.blob) continue;
+          const url = URL.createObjectURL(rec.blob);
+          try {
+            const img = await imageFrom(url);
+            const side = Math.min(img.naturalWidth, img.naturalHeight);
+            PROP_SHEETS[i].forEach((id, slot) => {
+              const r = cellRect(slot, side, side);
+              const c = document.createElement('canvas');
+              c.width = r.w; c.height = r.h;
+              c.getContext('2d').drawImage(img, r.x, r.y, r.w, r.h, 0, 0, r.w, r.h);
+              cut[id] = c;
+            });
+          } catch { /* a sheet that will not open is left out */ } finally { URL.revokeObjectURL(url); }
+        }
+        if (gone) return;
+        if (Object.keys(cut).length) { propArtRef.current = { ...propArtRef.current, [gid]: cut }; setPropArtTick((t) => t + 1); }
+      }
+    })();
+    return () => { gone = true; };
+  }, [propGrounds, propArtTick]);   // eslint-disable-line react-hooks/exhaustive-deps
+
+  const paintPropSheets = async () => {
+    const gid = m.theme;
+    const t = resolveTheme(gid, customThemes) || theme;
+    setPropSheetBusy(true); setPropNote('Painting the props: two sheets, about thirty seconds each\u2026');
+    try {
+      for (let i = 0; i < PROP_SHEETS.length; i++) {
+        const res = await fetch('/api/generate-texture', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ kind: 'prop_sheet', sheet: i, describe: [t.name, t.subtitle, t.desc].filter(Boolean).join('. ').slice(0, 280) })
+        });
+        if (!res.ok) {
+          let why = res.status === 401 ? 'Sign in to paint props.' : `Painting failed (${res.status})`;
+          try { why = (await res.json()).error || why; } catch { /* not json */ }
+          throw new Error(why);
+        }
+        const keyed = await keySheet(await res.blob(), { store: 1024, quality: 0.85 });
+        const blob = await (await fetch(keyed)).blob();
+        await putLocalFile(propSheetKey(gid, i), blob, { name: `${t.name} props ${i + 1}` });
+      }
+      propArtRef.current = { ...propArtRef.current, [gid]: undefined };
+      delete propArtRef.current[gid];
+      setPropArtTick((x) => x + 1);
+      setPropPainted(true);
+      setPropNote(`Painted for ${t.name}. They are kept in this browser; switch \u201cPainted\u201d off to go back to the drawn ones.`);
+    } catch (e) {
+      setPropNote(e.message || 'Painting failed.');
+    } finally { setPropSheetBusy(false); }
+  };
+
   const startPictureDrag = (kind, from) => {
     picDragRef.current = { kind, from, start: { ...m.backdrop } };
     const w = win || window;
@@ -2524,6 +2681,8 @@ export default function BattleMap({
       if (e.metaKey || e.ctrlKey || e.altKey) return;    // leave browser shortcuts alone
       // The arrows nudge a picture being placed, and do nothing else here.
       if (k.startsWith('arrow') && nudgeRef.current && nudgeRef.current(k, e.shiftKey)) { e.preventDefault(); return; }
+      // The prop in hand: [ ] turn it, = - size it, Delete takes it away.
+      if (propKeyRef.current && propKeyRef.current(k, e)) { e.preventDefault(); return; }
       // R is two things. Held with a click it turns the painted map; tapped on
       // its own it turns the tile about to be stamped. Which one it was is
       // only known when the key comes up.
@@ -3576,6 +3735,34 @@ export default function BattleMap({
       for (const c of dragField) {
         if (c.x < c0 || c.x > c1 || c.y < r0 || c.y > r1) continue;
         drawDrag(ctx, c.x * px, c.y * px, px, c.dx, c.dy, c.d, VENT_REACH_SQUARES);
+      }
+
+      // 3b3. PROPS (props.js): furniture and clutter laid freely, turned and
+      //      sized, each in the colours of the ground under its centre, or as
+      //      painted for that ground when a sheet has been painted.
+      if (m.props.length) {
+        const propLooks = new Map();
+        const propLook = (id) => {
+          if (!propLooks.has(id)) {
+            const t = resolveTheme(id, customThemes) || theme;
+            propLooks.set(id, { look: wallLook(t), accent: t.accent });
+          }
+          return propLooks.get(id);
+        };
+        for (const p of m.props) {
+          const t = propTypeById(p.type);
+          if (!t) continue;
+          const reach = Math.max(t.w, t.h) * p.scale;
+          if (p.x + reach < c0 || p.x - reach > c1 + 1 || p.y + reach < r0 || p.y - reach > r1 + 1) continue;
+          const gid = m.ground[Math.floor(p.x) + ',' + Math.floor(p.y)] || m.theme;
+          const lk = propLook(gid);
+          const sheet = propPainted ? propArtRef.current[gid] : null;
+          drawPropArt(ctx, {
+            type: t, prop: p, px, z, look: lk.look, accent: lk.accent,
+            painted: sheet ? sheet[t.id] || null : null,
+            selected: !clean && !proj && mode === 'prop' && propSel === p.id
+          });
+        }
       }
 
       // 3c. Cover. Sight-blocking cover fills its square; cover you can shoot
@@ -4667,7 +4854,7 @@ export default function BattleMap({
        drawn as grey boxes that read as faint debris; now that they are
        photographs of crates it reads as the deck not having cleared at all. */
     patch({
-      floor: {}, doors: {}, markers: {}, cover: {}, hazards: {}, obscuring: {},
+      floor: {}, doors: {}, markers: {}, cover: {}, props: [], hazards: {}, obscuring: {},
       contacts: {}, ground: {}, explored: {}, mapped: {}, light: {}, walls: {}, viewpoint: null
     });
     originRef.current = null; measureRef.current = null;
@@ -4771,7 +4958,7 @@ export default function BattleMap({
     patch({
       cols: im.cols, rows: im.rows, metresPerSquare: im.metresPerSquare, lighting: im.lighting,
       floor: im.floor, walls: im.walls, doors: im.doors, light: im.light, backdrop: im.backdrop,
-      ground: {}, cover: {}, hazards: {}, obscuring: {}, markers: im.markers, contacts: {},
+      ground: {}, cover: {}, props: [], hazards: {}, obscuring: {}, markers: im.markers, contacts: {},
       explored: {}, mapped: {}, viewpoint: null, start: null, customTexture: null
     });
     const lit = notes.lighting !== 'clear'
@@ -4885,7 +5072,7 @@ export default function BattleMap({
     const grounded = sketch.ground && sketch.ground !== m.theme ? { theme: sketch.ground, customTexture: null, ground: {} } : {};
     patch({
       floor: d.floor, doors: d.doors, markers: d.markers, hazards: d.hazards, start: d.start,
-      cover: {}, contacts: {}, explored: {}, viewpoint: null, walls: d.walls,
+      cover: {}, props: [], contacts: {}, explored: {}, viewpoint: null, walls: d.walls,
       // Caves are drawn as rock; built rooms keep whatever wall the GM chose.
       ...(sketch.layout === 'caverns' ? { outline: 'organic' } : m.outline === 'organic' ? { outline: 'square' } : {}),
       ...grounded,
@@ -4998,7 +5185,7 @@ export default function BattleMap({
     if (d.error) { setSketchMsg(d.error); return; }
     patch({
       floor: d.floor, doors: d.doors, markers: {}, hazards: {}, start: null,
-      cover: {}, contacts: {}, explored: {}, viewpoint: null, walls: {},
+      cover: {}, props: [], contacts: {}, explored: {}, viewpoint: null, walls: {},
       sketch: { ...sketch, seed }
     });
     setSketchMsg(`Grew ${d.rooms} room${d.rooms === 1 ? '' : 's'} from ${ex.name || 'the example'} (seed ${seed}), from ${d.patterns} patterns`
@@ -5036,7 +5223,7 @@ export default function BattleMap({
       // Everything that was placed ON the old deck refers to squares that no
       // longer exist. Left behind, a crate sits in the void and a contact
       // pings from inside a wall.
-      cover: {}, hazards: {}, markers: {}, contacts: {},
+      cover: {}, props: [], hazards: {}, markers: {}, contacts: {},
       explored: {}, viewpoint: null,
       ...(genStyle === 'caverns' ? { outline: 'organic' } : m.outline === 'organic' ? { outline: 'square' } : {})
     });
@@ -5537,6 +5724,20 @@ export default function BattleMap({
     const add = (id, title, items) => out.push({
       id, title, items, current: (items.find((i) => i.checked) || {}).label || ''
     });
+    // The topmost prop standing on this square: turn it, size it, copy it, lift it.
+    const propHere = [...m.props].reverse().find((p) => propSquares(p).includes(hereKey));
+    if (propHere) {
+      const t = propTypeById(propHere.type);
+      add('h-prop', t ? t.name : 'Prop', [
+        radio('pr-l', 'Turn 15\u00b0 left', false, () => changeProp(propHere.id, (p) => ({ ...p, rot: p.rot - 15 }))),
+        radio('pr-r', 'Turn 15\u00b0 right', false, () => changeProp(propHere.id, (p) => ({ ...p, rot: p.rot + 15 }))),
+        radio('pr-q', 'Turn a quarter', false, () => changeProp(propHere.id, (p) => ({ ...p, rot: p.rot + 90 }))),
+        radio('pr-up', 'Bigger', false, () => changeProp(propHere.id, (p) => ({ ...p, scale: p.scale + 0.25 }))),
+        radio('pr-dn', 'Smaller', false, () => changeProp(propHere.id, (p) => ({ ...p, scale: p.scale - 0.25 }))),
+        radio('pr-cp', 'Copy it beside', false, () => { patch({ props: [...m.props, { ...propHere, id: newPropId(), x: Math.min(m.cols, propHere.x + 1) }] }); gestureRef.current = false; }),
+        radio('pr-x', 'Take it away', false, () => removeProp(propHere.id))
+      ]);
+    }
     /* A door or hatch on this square, of any kind: the Door tool without the
        tool. A square that already has one keeps its state when the kind is
        changed, so a jammed hatch swapped for a bulkhead is still jammed. Its
@@ -6927,6 +7128,58 @@ export default function BattleMap({
           </span>
         </>)}
 
+        {mode === 'prop' && (() => {
+          const sel = m.props.find((p) => p.id === propSel) || null;
+          const selType = sel ? propTypeById(sel.type) : null;
+          const painted = Boolean(propArtRef.current[m.theme]);
+          return (<>
+            <label className="rt-bm-num"><span>Prop</span>
+              <select value={propType} onChange={(e) => setPropType(e.target.value)}>
+                {PROP_GROUPS.map((gname) => (
+                  <optgroup key={gname} label={gname}>
+                    {PROP_TYPES.filter((t) => t.group === gname).map((t) => (
+                      <option key={t.id} value={t.id}>{t.name}{t.cover ? ` \u00b7 ${t.cover === 'low' ? 'low cover' : 'blocks sight'}` : ''}</option>
+                    ))}
+                  </optgroup>
+                ))}
+              </select>
+            </label>
+            <label className="rt-bm-num"><span>Turn</span>
+              <select value={propRot} onChange={(e) => setPropRot(Number(e.target.value))}>
+                {Array.from({ length: 24 }, (_, i) => i * 15).map((d) => <option key={d} value={d}>{d}\u00b0</option>)}
+              </select>
+            </label>
+            <label className="rt-bm-num"><span>Size</span>
+              <select value={propScale} onChange={(e) => setPropScale(Number(e.target.value))}>
+                {[0.5, 0.75, 1, 1.25, 1.5, 2, 2.5, 3].map((v) => <option key={v} value={v}>{v}\u00d7</option>)}
+              </select>
+            </label>
+            {sel && selType && (
+              <span className="rt-bm-bar">
+                <strong>{selType.name}</strong>
+                <button type="button" className="rt-btn ghost" onClick={() => changeProp(sel.id, (p) => ({ ...p, rot: p.rot - 15 }))} title="[ (Shift: a quarter turn)">\u21ba</button>
+                <button type="button" className="rt-btn ghost" onClick={() => changeProp(sel.id, (p) => ({ ...p, rot: p.rot + 15 }))} title="]">\u21bb</button>
+                <button type="button" className="rt-btn ghost" onClick={() => changeProp(sel.id, (p) => ({ ...p, scale: p.scale - 0.25 }))} title="-">\u2212</button>
+                <button type="button" className="rt-btn ghost" onClick={() => changeProp(sel.id, (p) => ({ ...p, scale: p.scale + 0.25 }))} title="=">+</button>
+                <button type="button" className="rt-btn ghost" onClick={() => removeProp(sel.id)} title="Delete">Take away</button>
+              </span>
+            )}
+            <label className="rt-bm-num" title="Use the sheet painted for this ground, where there is one">
+              <input type="checkbox" checked={propPainted} onChange={(e) => setPropPainted(e.target.checked)} /><span>Painted</span>
+            </label>
+            <button type="button" className="rt-btn ghost" disabled={propSheetBusy} onClick={paintPropSheets}
+              title="Paint all 32 props for this deck's ground with the image model: two sheets, two of the day's images">
+              {propSheetBusy ? 'Painting\u2026' : painted ? 'Paint them again' : 'Paint them for this ground'}
+            </button>
+            <span className="rt-bm-hint">
+              Click open deck to lay one; click a prop to take it in hand and drag it (Alt drags a copy). [ and ] turn it,
+              = and \u2212 size it, Delete takes it away. A prop gives its kind of cover on the squares it stands on: low cover
+              is crouched behind, tall props stop sight and light.
+            </span>
+            {propNote && <span className="rt-bm-hint" role="status">{propNote}</span>}
+          </>);
+        })()}
+
         {mode === 'marker' && (<>
           <select value={markerType} onChange={(e) => setMarkerType(e.target.value)}>
             {MARKER_TYPES.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
@@ -7338,6 +7591,7 @@ export default function BattleMap({
             }
             if (e.button === 0 && wallInHand) { strokeWall(e, true); return; }
             if (e.button === 0 && mode === 'sketch') { startStroke(fracFromEvent(e)); return; }
+            if (e.button === 0 && mode === 'prop' && tab === 'build') { pressProp(fracFromEvent(e), e.altKey); return; }
             if (e.button === 0) applyAt(posFromEvent(e), false, e.shiftKey, e.altKey, e.ctrlKey || e.metaKey);
           }}
           style={{ cursor: picHover === 'size' ? 'nwse-resize' : picHover === 'move' ? 'move'

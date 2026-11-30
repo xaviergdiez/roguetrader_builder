@@ -23,6 +23,10 @@ import {
 } from "../lib/sketchprompt.js";
 import { redis } from "../lib/storage.js";
 import { takeAllowance, giveBack, dailyLimit, limitMessage, secondsToReset } from "../lib/quota.js";
+import { NS } from "../lib/storage.js";
+import { spend, refundSpend } from "../lib/credits.js";
+import { sellingEnabled } from "../lib/lemonsqueezy.js";
+import { buildPaintoverPrompt, PAINTOVER_IMAGE_TYPES, MAX_GUIDE_CHARS, PAINTOVER_COST } from "../lib/mapprompt.js";
 
 const GEMINI_BASE = "https://generativelanguage.googleapis.com/v1beta/models";
 // A deck's plan is a black and white PNG a few tens of KB; this is generous.
@@ -34,13 +38,16 @@ const MODEL = "gemini-3.1-flash-image";
 // eight seconds rather than thirty.
 const READ_MODEL = "gemini-3.8-flash";
 
+// `images` are base64 PNGs, or { data, mime } for another type.
 async function callGeminiImage(prompt, apiKey, imageConfig = null, images = []) {
   const res = await fetch(`${GEMINI_BASE}/${MODEL}:generateContent?key=${apiKey}`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
       // The words first, then any image they talk about (a deck's plan).
-      contents: [{ parts: [{ text: prompt }, ...images.map((data) => ({ inlineData: { mimeType: "image/png", data } }))] }],
+      contents: [{ parts: [{ text: prompt }, ...images.map((im) => (typeof im === "string"
+        ? { inlineData: { mimeType: "image/png", data: im } }
+        : { inlineData: { mimeType: im.mime, data: im.data } }))] }],
       generationConfig: { responseModalities: ["IMAGE"], ...(imageConfig ? { imageConfig } : {}) }
     })
   });
@@ -90,6 +97,29 @@ const readableImage = (body) => typeof body.image === "string" && body.image.len
   && body.image.length <= MAX_READ_IMAGE_CHARS && /^[A-Za-z0-9+/=]+$/.test(body.image)
   && READ_IMAGE_TYPES.includes(body.mime);
 
+async function paintOver(body, res, uid, apiKey) {
+  if (!sellingEnabled()) return res.status(404).json({ error: "Paint-over is not available here." });
+  const guide = typeof body.guide === "string" ? body.guide.replace(/^data:[^,]*,/, "") : "";
+  const mime = PAINTOVER_IMAGE_TYPES.includes(body.mime) ? body.mime : null;
+  if (!mime || !guide || guide.length > MAX_GUIDE_CHARS || !/^[A-Za-z0-9+/=]+$/.test(guide)) {
+    return res.status(400).json({ error: "Send the map as a JPEG or PNG of no more than about 3 MB." });
+  }
+  const paid = await spend(redis, { ns: NS, uid, cost: PAINTOVER_COST, what: "paint-over" });
+  if (!paid.ok) return res.status(402).json({ error: "Out of credits. Buy a pack to paint this map over.", balance: paid.balance });
+  try {
+    const aspect = IMAGE_ASPECTS.includes(body.aspect) ? body.aspect : "16:9";
+    const prompt = buildPaintoverPrompt({ ...body, aspect });
+    const { buf, mime: outMime } = await callGeminiImage(prompt, apiKey, { aspectRatio: aspect, imageSize: "2K" }, [{ data: guide, mime }]);
+    res.setHeader("Content-Type", outMime);
+    res.setHeader("X-Credits", String(paid.balance));
+    return res.status(200).send(buf);
+  } catch (err) {
+    await refundSpend(redis, { ns: NS, uid, cost: PAINTOVER_COST, what: "paint-over" });
+    console.error("[paintover]", err && err.message);
+    return res.status(502).json({ error: "The paint-over failed and the credit was given back. Try again in a moment." });
+  }
+}
+
 export default async function handler(req, res) {
   if (req.method !== "POST") {
     res.setHeader("Allow", "POST");
@@ -109,6 +139,12 @@ export default async function handler(req, res) {
   if (req.body && req.body.kind === "read_sketch" && !readableImage(req.body)) {
     return res.status(400).json({ error: "Send the picture as a JPEG, PNG or WebP of no more than about 3 MB." });
   }
+
+  /* A PAINT-OVER is paid for in credits, not out of the daily allowance: the
+     map as drawn here goes in as the guide and comes back repainted, at 2K.
+     Only offered where credits are on sale (lib/lemonsqueezy.js
+     sellingEnabled); anywhere else it does not exist. */
+  if (req.body && req.body.kind === "paintover") return paintOver(req.body, res, uid, apiKey.trim());
 
   // The daily allowance: this spends the owner's money on every call.
   const allowance = await takeAllowance(redis, { uid, limit: dailyLimit() });

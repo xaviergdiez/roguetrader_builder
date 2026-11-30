@@ -193,3 +193,49 @@ export async function generateVoidSet(describe = '') {
   og.drawImage(full, 0, 0, out.width, out.height);
   return canvasBlob(out, 'image/webp', 0.86);
 }
+
+/* ------------------------------ paid: the paint-over ------------------------------
+
+   Credits for AI generation, sold as packs (api/credits.js, Lemon Squeezy).
+   Where they are not on sale, creditsInfo says enabled: false and nothing
+   that spends them is shown. */
+
+// { enabled, signedIn, balance, packs: [{ variant, credits, label, price }], history }
+export async function creditsInfo() {
+  try {
+    const res = await fetch('/api/credits', { credentials: 'same-origin' });
+    if (!res.ok) return { enabled: false, signedIn: false, balance: 0, packs: [], history: [] };
+    return await res.json();
+  } catch {
+    return { enabled: false, signedIn: false, balance: 0, packs: [], history: [] };
+  }
+}
+
+// Opens Lemon Squeezy's hosted checkout for one pack in a new tab. The
+// credits arrive by webhook a few seconds after paying.
+export async function buyCredits(variant) {
+  const tab = window.open('', '_blank');
+  try {
+    const res = await post('/api/credits?a=checkout', { variant });
+    const { url } = await res.json();
+    if (tab) tab.location.href = url; else window.location.href = url;
+  } catch (e) {
+    if (tab) tab.close();
+    throw e;
+  }
+}
+
+/* The map as drawn here, repainted (lib/mapprompt.js buildPaintoverPrompt).
+   `guide` is a data URL of the deck drawn clean in the picture's own shape.
+   Costs one credit; a failure gives it back. { file, balance }. */
+export async function paintOver({ guide, aspect, describe = '', environment = '' }) {
+  const mime = /^data:image\/png/.test(guide) ? 'image/png' : 'image/jpeg';
+  const res = await post('/api/generate-texture', {
+    kind: 'paintover', guide: guide.replace(/^data:[^,]*,/, ''), mime, aspect, describe, environment
+  });
+  const blob = await res.blob();
+  const type = blob.type || 'image/png';
+  const ext = /jpe?g/.test(type) ? 'jpg' : /webp/.test(type) ? 'webp' : 'png';
+  const left = Number(res.headers.get('X-Credits'));
+  return { file: new File([blob], `Painted over.${ext}`, { type }), balance: Number.isFinite(left) ? left : null };
+}

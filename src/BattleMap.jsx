@@ -38,6 +38,7 @@ import { deckFromPlan } from './plandeck.js';
 import { STOCK_EXAMPLES, stockExample, readExample, exampleFromMap, deckFromExample } from './wfc.js';
 import { SKETCH_SOURCES, MAX_READ_NOTE } from '../lib/sketchprompt.js';
 import GenerateFloor from './GenerateFloor.jsx';
+import PaintOver from './PaintOver.jsx';
 import { TableHandout } from './HandoutsPanel.jsx';
 import { placeOver, deckPlanMask, pictureForSketch, readSketchPicture } from './genai.js';
 import useBackdropMedia from './useBackdropMedia.js';
@@ -64,7 +65,7 @@ import {
   phenomenaResult, perilsResult, escalatesToPerils
 } from './psychic.js';
 import { generateTerrain, readTerrainPrompt, TERRAIN_SIZES, TERRAIN_SCOPES } from './terrain.js';
-import { ENVIRONMENTS, CONDITIONS, MAX_DESCRIBE } from '../lib/mapprompt.js';
+import { ENVIRONMENTS, CONDITIONS, MAX_DESCRIBE, nearestAspect, aspectRatio } from '../lib/mapprompt.js';
 import MapLibrary from './MapLibrary.jsx';
 
 /* The boarding map, projected under physical miniatures.
@@ -3150,7 +3151,8 @@ export default function BattleMap({
        on it the way they are laid on the tiled ground. Only once its file is
        decoded — until then, and on a computer that does not have the file,
        the deck is drawn on its tiled ground as before. */
-    const pic = m.backdrop && mediaRef.current && mediaRef.current.id === m.backdrop.id ? mediaRef.current : null;
+    // frame.noPicture: the deck as drawn, without the picture under it (a paint-over's guide).
+    const pic = !frame.noPicture && m.backdrop && mediaRef.current && mediaRef.current.id === m.backdrop.id ? mediaRef.current : null;
     const bd = pic ? m.backdrop : null;
     const underPic = (x, y) => Boolean(bd) && x + 0.5 > bd.x && x + 0.5 < bd.x + bd.w && y + 0.5 > bd.y && y + 0.5 < bd.y + bd.h;
     if (pic) {
@@ -4717,6 +4719,18 @@ export default function BattleMap({
      laid with the deck and the writer as they are THEN, not as they were. */
   const genRef = useRef(null);
   genRef.current = { m, patch, choosePicture };
+  /* A PAINT-OVER'S GUIDE (PaintOver.jsx): the deck drawn clean, without any
+     picture under it, framed exactly as a generated picture is laid (as many
+     squares across as the grid, in the picture's shape, from the top-left
+     corner), so the painted picture lands on the squares it was painted from. */
+  const paintoverGuide = () => {
+    const aspect = nearestAspect(m.cols, m.rows);
+    const W = 1536, H = Math.round(W / aspectRatio(aspect)), sq = W / m.cols;
+    const c = document.createElement('canvas');
+    c.width = W; c.height = H;
+    paint(c.getContext('2d'), { left: 0, top: 0, width: W, height: H, zoom: sq / px, clean: true, noPicture: true });
+    return { data: c.toDataURL('image/jpeg', 0.9), aspect };
+  };
   const layGeneratedPicture = (file) => genRef.current.choosePicture(file, { across: genRef.current.m.cols });
   const layGeneratedVideo = async (file, crop, from) => {
     const id = newBackdropId();
@@ -6031,6 +6045,7 @@ export default function BattleMap({
           <GenerateFloor target="deck" cols={m.cols} rows={m.rows} backdrop={m.backdrop} hintClass="rt-bm-hint"
             mediaReady={mediaState === 'ready'} onPicture={layGeneratedPicture} onVideo={layGeneratedVideo}
             planMask={{ has: () => Object.keys(m.floor).length > 0, make: () => deckPlanMask(m) }} />
+          <PaintOver hasDeck={Object.keys(m.floor).length > 0} makeGuide={paintoverGuide} onPicture={layGeneratedPicture} />
           {picNote ? <p className="rt-bm-hint" role="status">{picNote}</p> : null}
         </div>
       )}

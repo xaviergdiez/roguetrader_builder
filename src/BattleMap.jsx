@@ -47,6 +47,7 @@ import { runFrames, reveal } from './gsapcdn.js';
 import { drawDoor } from './doorart.js';
 import { PROP_TYPES, PROP_GROUPS, PROP_SHEETS, propTypeById, readProp, propAt, propSquares, newPropId, PROP_TURN, PROP_STEP, PROP_SCALE_MIN, PROP_SCALE_MAX } from './props.js';
 import { drawPropArt } from './propart.js';
+import { readPictureWalls, lumaOf } from './picwalls.js';
 import { wallLook, thinSides, floorRooms, roomTileTransform, noiseTile, grimeStrength, deckOutline } from './maplook.js';
 import {
   TRIGGER_WHEN, TRIGGER_DOORS, newTrigger, triggerById, triggerAt, paintTrigger, updateTrigger, rearmAll, anyArmed
@@ -4972,6 +4973,50 @@ export default function BattleMap({
       + ' Choose the room the party starts in with the flag before playing it.');
   };
   const movePicture = (next) => patch({ backdrop: readBackdrop({ ...m.backdrop, ...next }) });
+
+  /* FINDING THE WALLS IN THE PICTURE (picwalls.js): the squares the picture
+     covers read from its pixels into floor, thin walls and doors, in place of
+     whatever was drawn on those squares. Read at 24 pixels to the square,
+     from the picture as it lies on the grid now, so place it first. */
+  const [picDoors, setPicDoors] = useState(true);
+  const findPictureWalls = async () => {
+    const media = mediaRef.current, b = m.backdrop;
+    if (!b || !media || media.id !== b.id || !media.width) { setPicNote('The picture has to be on this computer, and shown, to be read.'); return; }
+    const gx0 = Math.max(0, Math.ceil(b.x - 1e-6)), gy0 = Math.max(0, Math.ceil(b.y - 1e-6));
+    const gx1 = Math.min(m.cols, Math.floor(b.x + b.w + 1e-6)), gy1 = Math.min(m.rows, Math.floor(b.y + b.h + 1e-6));
+    const cols = gx1 - gx0, rows = gy1 - gy0;
+    if (cols < 2 || rows < 2) { setPicNote('The picture covers too few whole squares to read.'); return; }
+    const S = 24, W = cols * S, H = rows * S;
+    const c = document.createElement('canvas');
+    c.width = W; c.height = H;
+    const g = c.getContext('2d', { willReadFrequently: true });
+    const kx = media.width / b.w, ky = media.height / b.h;
+    let read;
+    try {
+      g.drawImage(media.el, (gx0 - b.x) * kx, (gy0 - b.y) * ky, cols * kx, rows * ky, 0, 0, W, H);
+      read = readPictureWalls({ luma: lumaOf(g.getImageData(0, 0, W, H).data, W, H), W, H, cols, rows, x0: gx0, y0: gy0, doorsInGaps: picDoors });
+    } catch {
+      setPicNote('This browser would not let the picture be read.');
+      return;
+    }
+    const inside = (k) => { const [x, y] = k.split(',').map(Number); return x >= gx0 && x < gx1 && y >= gy0 && y < gy1; };
+    const keep = (layer) => Object.fromEntries(Object.entries(layer).filter(([k]) => !inside(k)));
+    if ((Object.keys(m.floor).some(inside)) && !await confirmInMap({
+      title: 'Replace what is drawn under the picture?',
+      body: 'The floor, thin walls and doors on the squares the picture covers are read again from the picture.'
+        + ' Everything else stays. Undo puts it back.',
+      yes: 'Read the walls'
+    })) return;
+    patch({
+      floor: { ...keep(m.floor), ...read.floor },
+      walls: { ...keep(m.walls), ...read.walls },
+      doors: { ...keep(m.doors), ...read.doors }
+    });
+    gestureRef.current = false;
+    const n = read.notes;
+    setPicNote(`Read ${n.squares} of ${n.of} squares as floor, ${n.walls} thin wall${n.walls === 1 ? '' : 's'} and ${n.doors} door${n.doors === 1 ? '' : 's'}.`
+      + ' Check it with fog on or the Thin wall and Door tools, and paint over what it got wrong.');
+  };
   // Wider or narrower, keeping the picture's shape.
   const sizePicture = (across) => {
     const b = m.backdrop;
@@ -6229,6 +6274,16 @@ export default function BattleMap({
               the rooms, sight and blasts all stop at them. Doors go on the square beside the doorway.
             </p>
           </>)}
+          {m.backdrop && m.backdrop.kind === 'image' && (
+            <div className="rt-bm-bar">
+              <button type="button" className="rt-btn" disabled={mediaState !== 'ready'} onClick={findPictureWalls}
+                title="Read the floor, thin walls and doors from the picture's own pixels, on this computer">
+                Find the walls in the picture
+              </button>
+              <label className="rt-bm-num"><input type="checkbox" checked={picDoors} onChange={(e) => setPicDoors(e.target.checked)} /><span>Doors in the gaps</span></label>
+              <span className="rt-bm-hint">Free and instant. Lay the picture on the grid first; dark walls and black void read best.</span>
+            </div>
+          )}
           <GenerateFloor target="deck" cols={m.cols} rows={m.rows} backdrop={m.backdrop} hintClass="rt-bm-hint"
             mediaReady={mediaState === 'ready'} onPicture={layGeneratedPicture} onVideo={layGeneratedVideo}
             planMask={{ has: () => Object.keys(m.floor).length > 0, make: () => deckPlanMask(m) }} />

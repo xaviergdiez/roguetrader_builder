@@ -118,4 +118,24 @@ const base = {
   assert.deepEqual(expandMap(m, 8, 6).triggers[0].cells, [], 'cropped with the deck');
 }
 
+/* ---- presets ---- */
+{
+  const { TRIGGER_PRESETS, applyTriggerPreset } = await import('./triggers.js');
+  const { HAZARD_TYPES, LIGHTING_PRESETS } = await import('./battlemap.js');
+  const { NOISE } = await import('./awareness.js');
+  const base = { ...newTrigger(1), cells: ['1,1', '2,1'], armed: false };
+  for (const p of TRIGGER_PRESETS) {
+    const t = applyTriggerPreset(base, p.id);
+    assert.equal(t.id, base.id); assert.deepEqual(t.cells, base.cells, 'squares kept');
+    assert.equal(t.name, p.name); assert.equal(t.armed, true);
+    // Everything a preset names is something the deck knows.
+    if (p.patch.hazard) assert.ok(HAZARD_TYPES.some((h) => h.id === p.patch.hazard), p.id + ' hazard');
+    if (p.patch.light) assert.ok(LIGHTING_PRESETS.some((l) => l.id === p.patch.light), p.id + ' light');
+    if (p.patch.noise) assert.ok(NOISE.some((n) => n.id === p.patch.noise), p.id + ' noise');
+    assert.equal(t.hazard, p.patch.hazard); assert.equal(t.light, p.patch.light); assert.equal(t.noise, p.patch.noise);
+    assert.ok(t.note.length > 10);
+  }
+  assert.equal(applyTriggerPreset(base, 'nope'), base);
+}
+
 console.log('triggers OK');

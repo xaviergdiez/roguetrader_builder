@@ -40,6 +40,49 @@ export const TRIGGER_DOORS = [
   { id: 'jammed', name: 'Seal them: shut and jammed' },
   { id: 'open', name: 'Open them' }
 ];
+/* READY-MADE TRIGGERS: a preset fills in what a trap does and what to roll.
+   Its squares and its name stay the GM's to change. Where a preset leaves a
+   hazard behind, the hazard desk on the bridge (hazardrules.js) takes it from
+   there, round by round. The notes say what Rogue Trader would have rolled;
+   the numbers marked House are the table's. */
+export const TRIGGER_PRESETS = [
+  { id: 'frag_mine', name: 'Frag mine',
+    patch: { when: 'entered', once: true, noise: 'explosion', hazard: '', doors: '', light: '', reveal: false, contacts: false,
+      note: 'Click. Awareness (-10) spots it a step early. Agility Test to dive clear, or 2d10 X damage, Pen 0, Blast (3).' } },
+  { id: 'alarm', name: 'Alarm tripwire',
+    patch: { when: 'entered', once: true, noise: 'explosion', hazard: '', doors: '', light: '', reveal: false, contacts: true,
+      note: 'Klaxons. Everything on the deck knows where the party is; what waited in this room comes out.' } },
+  { id: 'gas_trap', name: 'Gas trap',
+    patch: { when: 'entered', once: true, noise: 'door', hazard: 'toxic', doors: 'closed', light: 'smoke', reveal: false, contacts: false,
+      note: 'Bulkheads slam and the vents hiss. Toughness Tests each round on the hazard desk until they get out.' } },
+  { id: 'ambush', name: 'Ambush',
+    patch: { when: 'seen', once: true, noise: '', hazard: '', doors: '', light: '', reveal: true, contacts: true,
+      note: 'They stand up from cover. Awareness against their Concealment, or the party is Surprised.' } },
+  { id: 'lumen_failure', name: 'Lumens fail',
+    patch: { when: 'entered', once: true, noise: '', hazard: '', doors: '', light: 'dark', reveal: false, contacts: false,
+      note: 'The lights die. Total darkness: -30 to anything that needs sight until someone brings a lamp.' } },
+  { id: 'hull_breach', name: 'Hull breach',
+    patch: { when: 'entered', once: true, noise: 'explosion', hazard: 'void', doors: 'jammed', light: 'dim', reveal: false, contacts: false,
+      note: 'The hull gives. Doors seal. Strength Test or be dragged 1d5 m toward the hole; the hazard desk takes it from there.' } },
+  { id: 'plasma_vent', name: 'Plasma vent',
+    patch: { when: 'entered', once: false, noise: 'shot', hazard: 'fire', doors: '', light: '', reveal: false, contacts: false,
+      note: 'A coolant line ruptures, every time something crosses it. Agility Test or catch fire.' } },
+  { id: 'warp_breach', name: 'Warp breach',
+    patch: { when: 'seen', once: true, noise: 'whisper', hazard: 'warp', doors: '', light: 'dim', reveal: false, contacts: false,
+      note: 'The veil tears. Fear (1) on first sight; any psyker roll here adds +10 to Psychic Phenomena.' } },
+  { id: 'deck_collapse', name: 'Deck collapse',
+    patch: { when: 'entered', once: true, noise: 'explosion', hazard: '', doors: '', light: 'smoke', reveal: false, contacts: false,
+      note: 'The plates give way. Agility (-10) or fall to the deck below: 1d10+3 Impact, and Prone.' } }
+];
+export const triggerPresetById = (id) => TRIGGER_PRESETS.find((p) => p.id === id) || null;
+
+// A trigger made over to a preset: its squares kept, armed again.
+export function applyTriggerPreset(t, presetId) {
+  const p = triggerPresetById(presetId);
+  if (!p || !t) return t;
+  return readTrigger({ ...t, ...p.patch, name: p.name, id: t.id, cells: t.cells, armed: true });
+}
+
 export const MAX_TRIGGERS = 40;
 export const MAX_TRIGGER_CELLS = 400;
 

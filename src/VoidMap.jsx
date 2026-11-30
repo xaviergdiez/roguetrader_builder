@@ -7,9 +7,10 @@ import {
   inField, applyDrift, arcWedges, weaponsBearing, ARC_SLOTS, ARC_DEFAULTS, MIN_ARC,
   rotateThing, rotateScene, clearChart, removeThing, togglePins, togglePin, isPinned, overlayWedges,
   VOID_TRIGGER_WHEN, STRIKE_DICE, readStrike,
-  manoeuvreFan, hullOf, terrainOn, isSquadron, CRAFT_TYPES, CRAFT_NAMES, MAX_SQUADRON
+  manoeuvreFan, hullOf, terrainOn, isSquadron, CRAFT_TYPES, CRAFT_NAMES, MAX_SQUADRON, zoneRuleOf
 } from './voidmap.js';
 import { turnLimit, interceptTorpedoes, dogfight } from './voidcombat.js';
+import { VOID_TRIGGER_PRESETS, applyVoidPreset, rollWeather } from './voidzones.js';
 import {
   springVoidEnter, springVoidNow, strikesAhead, strikeText, moversOf, motionAhead, courseFrom, headingOf, orbitAll
 } from './voidturn.js';
@@ -1128,6 +1129,14 @@ export default function VoidMap({
   // Turrets or fighters taking on the picked squadron: who, and what happened.
   const [sqFoe, setSqFoe] = useState('');
   const [sqNote, setSqNote] = useState('');
+  // The zone weather rolled for a turn: { turn, list }.
+  const [weather, setWeather] = useState(null);
+  const lastTurn = useRef(map.turn);
+  useEffect(() => {
+    if (map.turn > lastTurn.current && !readOnly && map.hazards.length) setWeather({ turn: map.turn, list: rollWeather(map) });
+    lastTurn.current = map.turn;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [map.turn]);
   useEffect(() => { setSqNote(''); }, [sel && sel.id]);
   const [measure, setMeasure] = useState(null);
   const [live, setLive] = useState(null);
@@ -1817,6 +1826,42 @@ export default function VoidMap({
       b.id === fi.id ? { ...b, count: Math.max(0, b.count - r.fightersLost) }
         : b.id === fo.id ? { ...b, count: Math.max(0, b.count - r.foesLost) } : b)) });
     setSqNote(`${fi.name} against ${fo.name}: ${pairs} pairs. ${fo.name} lost ${r.foesLost}, ${fi.name} lost ${r.fightersLost}.`);
+  };
+  /* ---- the zone's weather, rolled at the end of a turn ----
+     Rolled when the turn wraps (and on demand); the GM applies each one with
+     a click. Flares strike hulls through gunnery, as hazards do; radiation
+     costs crew through gunnery's crewLoss. */
+  const weatherDesk = () => (
+    <div className="rt-vm-weather">
+      <div className="rt-vm-row">
+        <button type="button" className="rt-btn" onClick={() => setWeather({ turn: map.turn, list: rollWeather(map) })}>Roll the weather</button>
+        <span className="rt-vm-sub">{weather && weather.turn === map.turn ? `Rolled for turn ${map.turn}` : 'Rolled for you when a turn ends'}</span>
+      </div>
+      {weather && weather.list.map((w) => (
+        <div key={w.id} className={'rt-vm-wx' + (w.fired ? ' on' : '')}>
+          <b>{w.name}</b>: {w.roll} on 1d10, {w.fired ? `strikes (${w.chance} or less)` : `stays quiet (needed ${w.chance} or less)`}.
+          {w.fired && <span className="rt-vm-sub"> {w.text}</span>}
+          {w.fired && w.shadedNames.length > 0 && <span className="rt-vm-sub"> Shaded: {w.shadedNames.join(', ')}.</span>}
+          {w.fired && !w.applied && (w.hits.length > 0 || w.crew.length > 0) && (
+            <div className="rt-vm-row">
+              <button type="button" className="rt-btn" onClick={() => applyWeather(w)}>
+                Apply to {w.hits.length || w.crew.length} ship{(w.hits.length || w.crew.length) === 1 ? '' : 's'}
+              </button>
+              <button type="button" className="rt-btn ghost" onClick={() => markWeather(w.id)}>Skip</button>
+            </div>
+          )}
+          {w.applied && <span className="rt-vm-sub"> Applied.</span>}
+        </div>
+      ))}
+    </div>
+  );
+  const markWeather = (id) => setWeather((wx) => (wx ? { ...wx, list: wx.list.map((x) => (x.id === id ? { ...x, applied: true } : x)) } : wx));
+  const applyWeather = (w) => {
+    if (w.hits.length && gunnery && gunnery.strikeShips) {
+      gunnery.strikeShips(w.hits.map((h) => ({ ...h, why: `caught by a ${w.name.toLowerCase()}` })));
+    }
+    if (w.crew.length && gunnery && gunnery.crewLoss) gunnery.crewLoss(w.crew.map((c) => ({ ...c, why: `hit by a ${w.name.toLowerCase()}` })));
+    markWeather(w.id);
   };
   const squadronControls = (sq) => {
     const foes = squadronFoes(sq);
@@ -2726,6 +2771,9 @@ export default function VoidMap({
               )}
               {map.source && <div className="rt-vm-sub">{map.source.zoneName}{map.source.star ? ` · ${map.source.star}` : ''}</div>}
               {map.source && map.source.features.length > 0 && <div className="rt-vm-sub">System: {map.source.features.join(', ')}</div>}
+              {zoneRuleOf(map) && zoneRuleOf(map).detection !== 0 && (
+                <p className="rt-vm-p"><b>{zoneRuleOf(map).name}.</b> {zoneRuleOf(map).note} House rule.</p>
+              )}
               {map.hazards.map((h) => <p key={h.id} className="rt-vm-p"><b>{h.name}{h.intensity > 1 ? ` ×${h.intensity}` : ''}.</b> {h.note}</p>)}
               <p className="rt-vm-sub">
                 {map.minis
@@ -2930,6 +2978,13 @@ export default function VoidMap({
               <div className="rt-vm-h">{selZone.name || 'Trigger'}</div>
               <div className="rt-vm-sub">{selZone.armed ? 'Armed' : 'Spent'} {'\u00b7'} {selZone.r} VU across its middle to its edge {'\u00b7'} only you see it</div>
               <div className="rt-vm-grid">
+                <label className="rt-vm-wide">Ready-made
+                  <select className="rt-sel" value="" aria-label="Fill this zone in from a ready-made one"
+                    onChange={(e) => { if (e.target.value) commit({ ...map, triggers: map.triggers.map((z) => (z.id === selZone.id ? applyVoidPreset(z, e.target.value) : z)) }); }}>
+                    <option value="">{'\u2014 fill it in from \u2014'}</option>
+                    {VOID_TRIGGER_PRESETS.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+                  </select>
+                </label>
                 <label className="rt-vm-wide">Name <input className="rt-field" value={selZone.name} maxLength={40} onChange={(e) => patchZone(selZone.id, { name: e.target.value }, `zn-${selZone.id}`)} /></label>
                 <label className="rt-vm-wide">Goes off
                   <select className="rt-sel" value={selZone.when} aria-label="When it goes off" onChange={(e) => patchZone(selZone.id, { when: e.target.value })}>
@@ -2991,7 +3046,11 @@ export default function VoidMap({
               )}
               {map.source && <div className="rt-vm-sub">{map.source.zoneName}{map.source.star ? ` · ${map.source.star}` : ''}</div>}
               {map.source && map.source.features.length > 0 && <div className="rt-vm-sub">System: {map.source.features.join(', ')}</div>}
+              {zoneRuleOf(map) && zoneRuleOf(map).detection !== 0 && (
+                <p className="rt-vm-p"><b>{zoneRuleOf(map).name}.</b> {zoneRuleOf(map).note} House rule.</p>
+              )}
               {map.hazards.map((h) => <p key={h.id} className="rt-vm-p"><b>{h.name}{h.intensity > 1 ? ` ×${h.intensity}` : ''}.</b> {h.note}</p>)}
+              {map.hazards.length > 0 && weatherDesk()}
               <p className="rt-vm-sub">
                 {map.minis
                   ? 'Ships are drawn as bases, for the models on the table. Move a token to match its model; the dot on its nose turns it.'

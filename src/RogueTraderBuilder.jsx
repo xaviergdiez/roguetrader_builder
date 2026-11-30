@@ -83,6 +83,7 @@ import {
 import { partsOfBlueprint, partsOfNpc, critTargets, driveOf, shipPlan, labelOf } from './shipplan.js';
 import { compartmentDeck, kindOf, deckSizeFor, deckNameFor } from './compartmentdeck.js';
 import ShipPlan from './ShipPlan.jsx';
+import HazardPanel from './HazardPanel.jsx';
 import {
   ACTIONS as GROUND_ACTIONS, SIZE_MODIFIERS as GROUND_SIZES, GROUND_CONDITIONS,
   weaponProfile as gcWeaponProfile, armourProfile as gcArmourProfile, npcAttackRoll, resolveHits,
@@ -2436,12 +2437,21 @@ const CSS = `
 .rt-vm-pins{margin:6px 0 2px;}
 .rt-vm-fan{margin:6px 0 2px;}
 .rt-readylist{list-style:none;margin:4px 0 8px;padding:0;}
+.rt-hazdesk{margin:8px 0;}
+.rt-hazchips{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px;}
+.rt-hazchip{background:transparent;border:1px solid rgba(201,168,92,0.35);color:#cbb98a;padding:3px 9px;font:inherit;font-size:12px;cursor:pointer;}
+.rt-hazchip.on{background:rgba(255,107,44,0.18);border-color:#ff6b2c;color:#ffd8c2;}
+.rt-hazprompts .rt-entry.bad .rt-entry-c{color:#ff8a6a;}
+.rt-hazprompts .rt-entry.ok .rt-entry-c{color:#6bd08f;}
 .rt-readylist li{display:flex;gap:8px;align-items:baseline;padding:3px 0;border-bottom:1px solid rgba(201,168,92,0.12);opacity:0.75;}
 .rt-readylist li.done{opacity:1;}
 .rt-readylist .rt-entry-c{margin-left:auto;}
 .rt-readymark{width:1.2em;text-align:center;color:#c9a85c;}
 .rt-readylist li.done .rt-readymark{color:#6bd08f;}
 .rt-vm-terrain{margin:4px 0 6px;padding-left:16px;font-size:12px;line-height:1.35;color:#d9c79a;}
+.rt-vm-weather{margin:6px 0;}
+.rt-vm-wx{font-size:12px;line-height:1.4;margin:6px 0;padding:6px 8px;border-left:2px solid rgba(160,190,230,0.3);}
+.rt-vm-wx.on{border-left-color:#ff9a3c;background:rgba(255,154,60,0.07);}
 .rt-vm-terrain li{margin:2px 0;}
 .rt-vm-chipbtn{padding:3px 8px;font:inherit;font-size:11.5px;cursor:pointer;color:var(--text);
   background:var(--well);border:1px solid var(--brass-dim);}
@@ -9209,6 +9219,11 @@ function BridgePanelBase({ onLore, code, setCode, characterName, charId, shipRol
                 </ul>
               )}
 
+              {isGmHere && ground.map && (
+                <HazardPanel map={ground.map} ground={ground} dynasty={dynasty} busy={busy}
+                  groundEvent={groundEvent} code={code} />
+              )}
+
               {!isGmHere && charId && (
                 <SpotPanel
                   perception={Number(characteristics?.per) || 0}
@@ -10327,6 +10342,30 @@ function useGunnery({ fleet, setFleet, combat, setCombat, blueprint, homebrew, b
     }
     return { fleet: nf, playerVitals: pv, lines };
   };
+  /* Crew lost to the chart's weather (a radiation burst): Morale and
+     Population, halved for a ship whose void shields are up. */
+  const crewLoss = (losses) => {
+    let nf = fleet;
+    let pv = combat.playerVitals;
+    for (const h of losses) {
+      const isPlayer = h.shipId === 'player';
+      const ship = isPlayer ? { ...playerShip, vitals: pv || playerShip.vitals } : nf.find((x) => x.id === h.shipId);
+      if (!ship) { say({ kind: 'event', text: `${h.name} ${h.why}: not one of the fleet, so take it off by hand.` }); continue; }
+      const shielded = (ship.vitals.voidShields || 0) > 0;
+      const m = shielded ? Math.floor(h.morale / 2) : h.morale;
+      const p = shielded ? Math.floor(h.population / 2) : h.population;
+      const vit = {
+        ...ship.vitals,
+        morale: Math.max(0, (ship.vitals.morale ?? 100) - m),
+        population: Math.max(0, (ship.vitals.population ?? 100) - p)
+      };
+      if (isPlayer) pv = vit; else nf = nf.map((x) => (x.id === h.shipId ? { ...x, vitals: vit } : x));
+      say({ kind: 'hit', text: `${h.name} ${h.why}: ${m} Morale and ${p} Population lost${shielded ? ' (halved by its shields)' : ''}.` });
+    }
+    if (nf !== fleet) setFleet(nf);
+    if (pv !== combat.playerVitals) setCombat((c) => ({ ...c, playerVitals: pv }));
+  };
+
   // Hits from the chart outside the turn's end: a mine flown into.
   const strikeShips = (hits) => {
     const r = strikesOn(fleet, combat.playerVitals, hits);
@@ -10397,7 +10436,7 @@ function useGunnery({ fleet, setFleet, combat, setCombat, blueprint, homebrew, b
     playerShip, ships, usable, bpWithCustom, onEndeavour, profileOf, byId, say, setVitals,
     attacker, attackerP, targetShip, targetP, weapon, chartShot, hit, canShoot, chartBlocks,
     hitFor, targetNumber, strike, fire, volley, critOn, rollCritical, loadShot,
-    advancePhase, strikeShips
+    advancePhase, strikeShips, crewLoss
   };
 }
 
@@ -10411,6 +10450,7 @@ const gunSurface = (g) => ({
   targetNumber: g.targetNumber,
   aim: g.loadShot, fire: g.fire, volley: g.volley, rollCritical: g.rollCritical,
   strikeShips: g.strikeShips,
+  crewLoss: g.crewLoss,
   log: g.log.slice(0, 12)
 });
 

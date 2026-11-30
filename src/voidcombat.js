@@ -441,6 +441,27 @@ export function interceptTorpedoes({ turretRating = 0, torpedoRating = 0, rolls 
   return { stopped, log };
 }
 
+/* A DOGFIGHT, house rule: fighters against another squadron, craft by craft.
+   Each pair rolls 1d10 opposed, the fighter adding `edge` (fighters are built
+   for it: +1 by default). The higher roll kills the other craft; a tie, both
+   live. Against torpedoes a torpedo cannot kill a fighter, so the fighter's
+   loss is only ever 0. Dice are injected in pairs, one per fighter that has a
+   foe to engage. */
+export function dogfight({ fighters = 0, foes = 0, foeCraft = 'fighters', edge = 1, rolls = [] } = {}) {
+  const pairs = Math.min(fighters, foes, rolls.length);
+  let fightersLost = 0, foesLost = 0;
+  const log = [];
+  for (let i = 0; i < pairs; i++) {
+    const f = (Number(rolls[i] && rolls[i].fighter) || 0) + (Number(edge) || 0);
+    const o = (Number(rolls[i] && rolls[i].foe) || 0) + (foeCraft === 'fighters' ? (Number(edge) || 0) : 0);
+    let won = 'none';
+    if (f > o) { foesLost++; won = 'fighter'; }
+    else if (o > f && foeCraft !== 'torpedoes') { fightersLost++; won = 'foe'; }
+    log.push({ fighter: f, foe: o, won });
+  }
+  return { fightersLost, foesLost, log };
+}
+
 /* ---------------------------------- criticals ---------------------------------- */
 
 // 1d10, or 1d10 + a modifier once Hull Integrity is gone. Effects are data so

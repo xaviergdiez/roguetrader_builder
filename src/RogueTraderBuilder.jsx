@@ -78,7 +78,7 @@ import {
 import {
   PHASES, PHASE_LABELS, nextPhase, initiativeOrder, toHit, hitsScored,
   resolveAttack, applyCritical, applyEvent, criticalEffect,
-  EXTENDED_ACTIONS, mayTakeAction, actionOutcome
+  EXTENDED_ACTIONS, mayTakeAction, actionOutcome, MANOEUVRES
 } from './voidcombat.js';
 import { partsOfBlueprint, partsOfNpc, critTargets, driveOf, shipPlan, labelOf } from './shipplan.js';
 import { compartmentDeck, kindOf, deckSizeFor, deckNameFor } from './compartmentdeck.js';
@@ -139,8 +139,9 @@ import {
 } from './encounters.js';
 import {
   createDynasty, joinBridge, leaveBridge, writeBridge, emitEvent, emitGroundEvent, pollBridge,
-  readBridge, assignNpc, unassignNpc, sendMessage
+  readBridge, assignNpc, unassignNpc, sendMessage, markReady
 } from './bridge.js';
+import { readyNow } from './ready.js';
 import {
   EMPTY as EMPTY_HOMEBREW, normalise as readHomebrew, isEmpty as homebrewEmpty,
   readLocal as readLocalHomebrew, writeLocal as writeLocalHomebrew, forStorage as forStorageHomebrew,
@@ -2433,6 +2434,15 @@ const CSS = `
 .rt-vm-gunlog li.miss{border-left-color:var(--dim);color:var(--dim);}
 .rt-vm-gunlog li.critical{border-left-color:#ffbf47;color:#f3d28a;}
 .rt-vm-pins{margin:6px 0 2px;}
+.rt-vm-fan{margin:6px 0 2px;}
+.rt-readylist{list-style:none;margin:4px 0 8px;padding:0;}
+.rt-readylist li{display:flex;gap:8px;align-items:baseline;padding:3px 0;border-bottom:1px solid rgba(201,168,92,0.12);opacity:0.75;}
+.rt-readylist li.done{opacity:1;}
+.rt-readylist .rt-entry-c{margin-left:auto;}
+.rt-readymark{width:1.2em;text-align:center;color:#c9a85c;}
+.rt-readylist li.done .rt-readymark{color:#6bd08f;}
+.rt-vm-terrain{margin:4px 0 6px;padding-left:16px;font-size:12px;line-height:1.35;color:#d9c79a;}
+.rt-vm-terrain li{margin:2px 0;}
 .rt-vm-chipbtn{padding:3px 8px;font:inherit;font-size:11.5px;cursor:pointer;color:var(--text);
   background:var(--well);border:1px solid var(--brass-dim);}
 .rt-vm-chipbtn.on{background:var(--panel-lit);color:var(--gold-lit);}
@@ -8496,6 +8506,28 @@ function BridgePanelBase({ onLore, code, setCode, characterName, charId, shipRol
     return r;
   });
 
+  // Done for this phase, or not: the server stamps it with the phase now.
+  const toggleReady = (ready) => run(async () => {
+    const r = await markReady({ code, ready });
+    revRef.current = Number(r.rev) || revRef.current;
+    if (r.ship) setState((prev) => ({ ...(prev || null), ship: r.ship }));
+    return r;
+  });
+
+  // The helm's manoeuvres: a Pilot (Space Craft) test with the ship's
+  // Manoeuvrability, rolled here and logged for the GM to move the ship by.
+  const manoeuvre = (m) => run(async () => {
+    const roll = roll1d100();
+    const test = resolveTest(skill, 0, roll);
+    const text = test.success
+      ? `${m.name}: passed with ${test.degrees} degree${test.degrees === 1 ? '' : 's'} (rolled ${roll} against ${skill}).`
+      : `${m.name}: failed by ${test.degrees} degree${test.degrees === 1 ? '' : 's'} (rolled ${roll} against ${skill}).`;
+    const r = await writeBridge({ code, vitals: {}, log: text });
+    revRef.current = Number(r.rev) || revRef.current;
+    setNote(text);
+    return r;
+  });
+
   // A GM seats characters from their own roster, one station each. Player
   // seats are one per account; these are one per character, so several from
   // the GM's roster can be aboard at once — and the rest of the roster stays
@@ -9623,8 +9655,9 @@ function BridgePanelBase({ onLore, code, setCode, characterName, charId, shipRol
           {ship && ship.combat && ship.combat.void && ship.combat.void.map && (
             <>
               <div className="rt-conds-h">Void chart</div>
-              <VoidMap map={ship.combat.void.map} onChange={() => {}} readOnly fleet={[]}
+              <VoidMap map={ship.combat.void.map} onChange={() => {}} readOnly fleet={tableFleetOf(ship, blueprint, homebrew)}
                 historyKey="table" />
+              <p className="rt-entry-s">Tap your ship on the chart to see where each manoeuvre can take her.</p>
             </>
           )}
 
@@ -9655,6 +9688,40 @@ function BridgePanelBase({ onLore, code, setCode, characterName, charId, shipRol
           {!isGmHere && ship && (ship.handouts || []).length > 0 && (
             <PlayerHandouts handouts={ship.handouts} code={code} />
           )}
+
+          {/* ---- who is done for this phase ----
+              Every seat, done or still at it. A player marks their own; the
+              marks lapse by themselves when the phase or the chart's turn
+              moves on (ready.js). */}
+          {ship && dynasty && (dynasty.members || []).length > 0 && (() => {
+            const done = readyNow(ship);
+            const isDone = (m) => done.some((r) => r.charId === m.charId);
+            const members = dynasty.members || [];
+            const mine = members.find((m) => m.charId === charId && !m.npc);
+            const phase = (ship.combat && ship.combat.phase) || 'extended';
+            return (
+              <>
+                <div className="rt-conds-h">
+                  This phase {'·'} {PHASE_LABELS[phase] || phase} {'·'} {members.filter(isDone).length} of {members.length} done
+                </div>
+                <ul className="rt-readylist">
+                  {members.map((m) => (
+                    <li key={m.charId} className={isDone(m) ? 'done' : ''}>
+                      <span className="rt-readymark" aria-hidden="true">{isDone(m) ? '\u2713' : '\u2026'}</span>
+                      <span>{m.name || 'Officer'}</span>
+                      <span className="rt-entry-c">{roleById(m.role)?.name || m.role}{isDone(m) ? '' : ' \u00b7 still at it'}</span>
+                    </li>
+                  ))}
+                </ul>
+                {!isGmHere && mine && (
+                  <button className={'rt-opt' + (isDone(mine) ? ' on' : '')} disabled={busy}
+                    aria-pressed={isDone(mine)} onClick={() => toggleReady(!isDone(mine))}>
+                    {isDone(mine) ? 'Done for this phase (tap to undo)' : 'Done for this phase'}
+                  </button>
+                )}
+              </>
+            );
+          })()}
 
           {/* ---- the player's own station ---- */}
           {!isGmHere && shipRole && ship && (
@@ -9691,6 +9758,21 @@ function BridgePanelBase({ onLore, code, setCode, characterName, charId, shipRol
                   </li>
                 ))}
               </ul>
+              {shipRole === 'helmsman' && (
+                <>
+                  <div className="rt-conds-h">Manoeuvres {'·'} Pilot (Space Craft) + Manoeuvrability</div>
+                  <p className="rt-entry-s">Put the ship{'\u2019'}s Manoeuvrability into Your skill. The result goes to the log; the GM moves the ship.</p>
+                  <ul className="rt-list">
+                    {MANOEUVRES.map((m) => (
+                      <li key={m.id} className="rt-entry">
+                        <button className="rt-opt" disabled={busy} onClick={() => manoeuvre(m)}>Roll</button>
+                        <span className="rt-entry-t">{m.name}</span>
+                        <div className="rt-entry-d"><p>{m.effect}</p></div>
+                      </li>
+                    ))}
+                  </ul>
+                </>
+              )}
             </>
           )}
 
@@ -9861,6 +9943,21 @@ function newNpcShip(hull, fleet) {
   };
 }
 
+/* The players' own ship, for the table's read-only chart: enough for the
+   manoeuvre preview (Speed and class) and the terrain notes. Nothing about
+   the GM's ships reaches a player's screen this way. */
+function tableFleetOf(ship, blueprint, homebrew) {
+  try {
+    const usable = usableCustom(homebrew);
+    const bp = { ...((ship.blueprint && ship.blueprint.hullId) ? ship.blueprint : blueprint), custom: usable };
+    const p = shipProfile({ id: 'player', player: true, vitals: ship.vitals || {} }, bp, usable);
+    if (!p) return [];
+    return [{ id: 'player', name: p.name, side: 'player', cls: p.cls, speed: p.speed, detection: p.detection, turretRating: p.turretRating, weapons: [] }];
+  } catch {
+    return [];
+  }
+}
+
 /* What the void chart needs to know about each ship: its name and class, its
    Speed, and how far each weapon reaches. The same profile the gunnery panel
    reads, so the rings on the chart and the range box cannot disagree. Computed
@@ -9893,7 +9990,7 @@ function buildVoidRoster({ fleet, combat, blueprint, homebrew }) {
       }
       return {
         id: s.id, name: p.name, side: s.player ? 'player' : 'enemy', cls: p.cls,
-        speed: p.speed, detection: p.detection, weapons
+        speed: p.speed, detection: p.detection, turretRating: p.turretRating, weapons
       };
     }).filter(Boolean);
   } catch {
@@ -10268,9 +10365,15 @@ function useGunnery({ fleet, setFleet, combat, setCombat, blueprint, homebrew, b
     if (combat.void && combat.void.map) {
       const t = endVoidTurn(combat.void.map);
       voidNext = { ...combat.void, map: t.map };
-      for (const d of t.drifted) lines.push({ kind: 'event', text: `${d.name} carried ${Math.round(Math.hypot(d.dx, d.dy))} VU by the riptide.` });
+      for (const d of t.drifted) lines.push({ kind: 'event', text: `${d.name} carried ${Math.round(Math.hypot(d.dx, d.dy))} VU ${d.by ? `by ${d.by}` : 'off course'}.` });
+      for (const mt of t.meetings || []) lines.push({ kind: 'event', text: `${mt.names[0]} and ${mt.names[1]} met: a dogfight. Pick either on the chart and roll it.` });
+      for (const x of t.struck) if (x.craft === 'assault') lines.push({ kind: 'event', text: `Assault boats reached ${x.name}: up to ${x.times} boarding parties aboard.` });
       const hits = [
-        ...t.struck.map((x) => ({ shipId: x.shipId, name: x.name, why: x.inside ? `inside the ${x.by}` : `struck by ${x.by}`, strike: x.strike })),
+        // A squadron strikes once for each craft or torpedo left in it.
+        ...t.struck.flatMap((x) => Array.from({ length: Math.max(1, x.times || 1) }, (_, i) => ({
+          shipId: x.shipId, name: x.name, strike: x.strike,
+          why: x.inside ? `inside the ${x.by}` : x.times ? `struck by ${x.by} (${i + 1} of ${x.times})` : `struck by ${x.by}`
+        }))),
         ...t.fired.filter((f) => f.strike).flatMap((f) => f.shipIds.map((id, i) => ({
           shipId: id, name: f.shipNames[i], why: `caught by ${f.name || 'a trap'}`, strike: f.strike })))
       ];

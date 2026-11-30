@@ -29,6 +29,7 @@
 import { rangeBand, RANGE_MODIFIERS, parseWeaponStats } from './groundcombat.js';
 import { spriteRole } from './spritesheet.js';
 import { visibilityPolygon, insidePolygon, joinEdges } from './lighting.js';
+import { readProps, propCover, turnProps, mirrorProp } from './props.js';
 import { readBackdrop } from './backdrop.js';
 import { readTriggers, rearmAll } from './triggers.js';
 import { readAreas } from './areas.js';
@@ -373,6 +374,9 @@ export const EMPTY_MAP = {
   ground: {},           // { 'x,y': themeId }
   doors: {},            // { 'x,y': { kind, state } }
   cover: {},            // { 'x,y': coverTypeId } — things standing on the deck
+  // Furniture and clutter laid freely (props.js): [{ id, type, x, y, rot, scale }].
+  // Each kind gives the cover its kind names on the squares it stands on.
+  props: [],
   hazards: {},          // { 'x,y': hazardTypeId } — dangerous to stand in
   obscuring: {},        // { 'x,y': densityId } — foliage and smoke, see OBSCURING
   lighting: 'clear',    // see LIGHTING_PRESETS
@@ -660,6 +664,16 @@ export const coverAt = (v) => {
   // The cover as it stands NOW: worn cover gives what it has left.
   return rec.wear ? { ...type, ap: type.ap - rec.wear, wear: rec.wear } : type;
 };
+
+/* The cover on a square: what was laid there, or failing that what a prop
+   standing on it gives (props.js). Every rule that asks about cover asks
+   here, so a pew is as good as a railing. */
+export function coverOn(map, k) {
+  const own = coverAt(map.cover && map.cover[k]);
+  if (own) return own;
+  const id = propCover(map.props)[k];
+  return id ? coverById(id) : null;
+}
 
 /* ---------------------------- hazards ----------------------------
    A square that is dangerous to stand in. These block nothing and stop
@@ -1086,6 +1100,7 @@ export function readMap(m) {
     motion: src.motion !== false,
     triggers: readTriggers(src.triggers),
     areas: readAreas(src.areas),
+    props: readProps(src.props, int(src.cols, EMPTY_MAP.cols, MIN_GRID, MAX_GRID), int(src.rows, EMPTY_MAP.rows, MIN_GRID, MAX_GRID)),
     sketch: readSketch(src.sketch),
     deck: typeof src.deck === 'string' && /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(src.deck) ? src.deck : null
   };
@@ -2324,11 +2339,24 @@ export function expandMap(map, cols, rows, { mirror = true } = {}) {
   // An area is a named place, kept where it is, less what fell off the grid.
   const areas = src.areas.map((a) => ({ ...a, cells: a.cells.filter(inside) }));
   const start = src.start && inside(cellKey(src.start.x, src.start.y)) ? src.start : null;
+  // The props repeat with the deck, mirrored in the copies that are mirrored.
+  const props = [];
+  for (let cy = 0; cy * sh < h; cy++) {
+    for (let cx = 0; cx * sw < w; cx++) {
+      const flipX = Boolean(mirror && cx % 2), flipY = Boolean(mirror && cy % 2);
+      for (const p of src.props) {
+        const q = mirrorProp(p, { flipX, flipY, aboutX: sw / 2, aboutY: sh / 2 });
+        const x = q.x + cx * sw, y = q.y + cy * sh;
+        if (x < 0 || y < 0 || x > w || y > h) continue;
+        props.push({ ...q, x, y, id: cx || cy ? `${p.id}-${cx}-${cy}`.slice(0, 24) : p.id });
+      }
+    }
+  }
 
   return {
     ...src,
     cols: w, rows: h,
-    floor, cover, hazards, doors, markers, ground, obscuring, light, walls,
+    floor, cover, hazards, doors, markers, ground, obscuring, light, walls, props,
     explored, mapped, contacts, viewpoint, start, triggers, areas
   };
 }
@@ -2433,6 +2461,12 @@ function turnContent(m, t) {
       return c ? writeCover(c.id, c.turn + t, c.wear) : v;
     }),
     hazards: move(m.hazards),
+    // A prop's centre goes where its point goes, and it turns with the deck.
+    props: turnProps(m.props, t, (px0, py0) => {
+      const rx = px0 - b.x0, ry = py0 - b.y0;
+      const q = t === 1 ? [h - ry, rx] : t === 3 ? [ry, w - rx] : [w - rx, h - ry];
+      return { x: nx0 + q[0], y: ny0 + q[1] };
+    }).filter((p) => p.x >= 0 && p.y >= 0 && p.x <= m.cols && p.y <= m.rows),
     obscuring: move(m.obscuring), ground: move(m.ground), explored: move(m.explored),
     mapped: move(m.mapped), light: move(m.light),
     doors: move(m.doors, (d) => (d.edge ? { ...d, edge: turnEdge(d.edge, t) } : { ...d })),
@@ -2630,7 +2664,7 @@ const SEGMENT_CACHE = new WeakMap();
 export function sightSegments(map) {
   const m = readMap(map);
   const hit = SEGMENT_CACHE.get(m.floor);
-  if (hit && hit.walls === m.walls && hit.doors === m.doors && hit.cover === m.cover) return hit.segments;
+  if (hit && hit.walls === m.walls && hit.doors === m.doors && hit.cover === m.cover && hit.props === m.props) return hit.segments;
   const floor = m.floor;
   const h = new Set(), v = new Set();
   for (const k of Object.keys(floor)) {
@@ -2641,9 +2675,10 @@ export function sightSegments(map) {
     if (closed(-1, 0)) v.add(cellKey(x, y));
     if (closed(1, 0)) v.add(cellKey(x + 1, y));
   }
-  for (const [k, c] of Object.entries(m.cover)) {
-    const r = readCover(c);
-    const t = r && coverById(r.id);
+  const fromProps = propCover(m.props);
+  const coverKeys = new Set([...Object.keys(m.cover), ...Object.keys(fromProps)]);
+  for (const k of coverKeys) {
+    const t = coverOn(m, k);
     if (!t || !t.blocksSight || !floor[k]) continue;
     const [x, y] = k.split(',').map(Number);
     h.add(cellKey(x, y)); h.add(cellKey(x, y + 1));
@@ -2656,7 +2691,7 @@ export function sightSegments(map) {
     const line = doorLine(m, x, y);
     if (line) segments.push(line);
   }
-  SEGMENT_CACHE.set(m.floor, { walls: m.walls, doors: m.doors, cover: m.cover, segments });
+  SEGMENT_CACHE.set(m.floor, { walls: m.walls, doors: m.doors, cover: m.cover, props: m.props, segments });
   return segments;
 }
 
@@ -2904,7 +2939,7 @@ function walkLine(m, from, to, { sight = true } = {}) {
     }
     // Cover that stands head-high stops the lane; a railing does not, which
     // is the whole point of keeping the two apart.
-    const cov = coverAt(m.cover[k]);
+    const cov = coverOn(m, k);
     if (cov && cov.blocksSight) return { x, y, reason: 'cover', cover: cov.id };
     // Void only blocks on a map that has a deck painted at all; an unbuilt
     // map is open ground, not a solid block of rock.
@@ -3058,7 +3093,7 @@ export function coverBetween(map, from, to) {
   const steps = Math.ceil(distanceSquares(from, to) * 2);
   let best = null;
   const consider = (x, y) => {
-    const c = coverAt(m.cover[cellKey(x, y)]);
+    const c = coverOn(m, cellKey(x, y));
     if (c && (!best || c.ap > best.ap)) best = c;
   };
   for (let i = 1; i <= steps; i++) {

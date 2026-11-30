@@ -6,8 +6,10 @@ import {
   reach, moveCheck, moveShip, turnShip, snapToSquare, distanceVU, bearing,
   inField, applyDrift, arcWedges, weaponsBearing, ARC_SLOTS, ARC_DEFAULTS, MIN_ARC,
   rotateThing, rotateScene, clearChart, removeThing, togglePins, togglePin, isPinned, overlayWedges,
-  VOID_TRIGGER_WHEN, STRIKE_DICE, readStrike
+  VOID_TRIGGER_WHEN, STRIKE_DICE, readStrike,
+  manoeuvreFan, hullOf, terrainOn, isSquadron, CRAFT_TYPES, CRAFT_NAMES, MAX_SQUADRON
 } from './voidmap.js';
+import { turnLimit, interceptTorpedoes, dogfight } from './voidcombat.js';
 import {
   springVoidEnter, springVoidNow, strikesAhead, strikeText, moversOf, motionAhead, courseFrom, headingOf, orbitAll
 } from './voidturn.js';
@@ -94,6 +96,13 @@ const slotName = (slot) => (slot ? slot[0].toUpperCase() + slot.slice(1) : 'All-
 
 const SIDE_COLOUR = { player: '#e0b34a', ally: '#6bd08f', enemy: '#e5574f', neutral: '#9aa7b4' };
 const SIDE_NAME = { player: 'Crew', ally: 'Ally', enemy: 'Hostile', neutral: 'Neutral' };
+const FAN_NAME = { basic: 'Move', adjust_bearing: 'Adjust Bearing', come_to_new_heading: 'New Heading' };
+const FAN_HINT = {
+  off: 'No preview',
+  basic: 'Full Speed ahead, then turn',
+  adjust_bearing: 'Adjust Bearing: turn anywhere in the second half of the move',
+  come_to_new_heading: 'Come to New Heading: turn halfway and again at the end'
+};
 const STATE_NAME = { seen: 'Seen', ping: 'Contact only', hidden: 'Hidden from the table' };
 
 const toRgb = (h) => {
@@ -804,6 +813,31 @@ function draw(ctx, env) {
       // Off the lower right, where an arc's name is least likely to be.
       labels.push([at.x + info.speed * 0.707, at.y + info.speed * 0.707, `Speed ${info.speed}`, 'rgba(255,255,255,0.85)']);
     }
+    // Where this ship can end its move with the manoeuvre picked: the reach
+    // filled faintly, the paths it can fly, and a tick for each end heading.
+    if (env.fan && (info.speed || env.fan.speedDelta)) {
+      const fan = manoeuvreFan(map, { ...selShip, x: at.x, y: at.y }, {
+        speed: info.speed, limit: turnLimit(info.cls || selShip.cls), manoeuvre: env.fan.manoeuvre, speedDelta: env.fan.speedDelta
+      });
+      const outline = hullOf([...fan.ends, { x: at.x, y: at.y }]);
+      if (outline.length >= 3) {
+        ctx.fillStyle = 'rgba(255,214,120,0.10)'; ctx.strokeStyle = 'rgba(255,214,120,0.45)'; ctx.lineWidth = lw;
+        ctx.beginPath(); outline.forEach((p, i) => (i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y))); ctx.closePath();
+        ctx.fill(); ctx.stroke();
+      }
+      ctx.strokeStyle = 'rgba(255,214,120,0.55)'; ctx.lineWidth = lw * 1.2; ctx.setLineDash([3 * lw, 3 * lw]);
+      for (const path of fan.paths) {
+        ctx.beginPath(); path.forEach((p, i) => (i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y))); ctx.stroke();
+      }
+      ctx.setLineDash([]);
+      const tick = 0.9;
+      ctx.strokeStyle = 'rgba(255,224,150,0.9)'; ctx.lineWidth = lw * 1.4;
+      for (const e of fan.ends) {
+        const a = (e.heading * Math.PI) / 180;
+        ctx.beginPath(); ctx.moveTo(e.x, e.y); ctx.lineTo(e.x + Math.sin(a) * tick, e.y - Math.cos(a) * tick); ctx.stroke();
+      }
+      labels.push([at.x, at.y - Math.max(1.5, fan.speed + 1.2), `${FAN_NAME[env.fan.manoeuvre]}: ${fan.speed} VU, turn ${fan.limit}\u00b0${fan.inWell ? ' (well)' : ''}`, 'rgba(255,224,150,0.95)']);
+    }
     if (env.arcs) {
       // Under the ship, so the token reads over its own arcs.
       drawWedges(ctx, at, arcWedges(map, { ...selShip, x: at.x, y: at.y }, info.weapons), scale, 'sel', labels);
@@ -999,7 +1033,11 @@ function draw(ctx, env) {
     const py = off.y + (b.y + b.r) * scale + 13;
     if (!clipTo(px, py)) continue;
     ctx.fillStyle = b.state === 'seen' ? 'rgba(220,230,245,0.85)' : 'rgba(150,200,255,0.8)';
-    ctx.fillText(b.name, px, py);
+    // A squadron shows how many are left in it, in its side's colour.
+    if (isSquadron(b) && b.state === 'seen') {
+      ctx.fillStyle = SIDE_COLOUR[b.side] || ctx.fillStyle;
+      ctx.fillText(`${b.name} \u00d7${b.count}`, px, py);
+    } else ctx.fillText(b.name, px, py);
   }
   for (const f of map.fields) {
     const selected = sel && sel.type === 'field' && sel.id === f.id;
@@ -1084,6 +1122,13 @@ export default function VoidMap({
   const [sel, setSel] = useState(null);
   const [target, setTarget] = useState(null);
   const [weaponIx, setWeaponIx] = useState(0);
+  // The manoeuvre previewed for the picked ship, and Adjust Speed's change.
+  const [fanMove, setFanMove] = useState('off');
+  const [fanDelta, setFanDelta] = useState(0);
+  // Turrets or fighters taking on the picked squadron: who, and what happened.
+  const [sqFoe, setSqFoe] = useState('');
+  const [sqNote, setSqNote] = useState('');
+  useEffect(() => { setSqNote(''); }, [sel && sel.id]);
   const [measure, setMeasure] = useState(null);
   const [live, setLive] = useState(null);
   const [liveCheck, setLiveCheck] = useState(null);
@@ -1214,6 +1259,7 @@ export default function VoidMap({
   /* ---- the picked shot ---- */
   const selShip = sel && sel.type === 'ship' ? map.ships.find((s) => s.id === sel.id) || null : null;
   const info = selShip ? fleetInfo[selShip.id] || null : null;
+  const shipTerrain = selShip ? terrainOn(map, selShip) : [];
   const weapon = info && info.weapons && info.weapons.length ? info.weapons[Math.min(weaponIx, info.weapons.length - 1)] : null;
   const shots = useMemo(() => {
     if (!selShip) return [];
@@ -1375,6 +1421,7 @@ export default function VoidMap({
     draw(ctx, {
       map, scale: view.scale, off: { x: view.x, y: view.y }, w: size.w, h: size.h, dpr,
       sel, scenery, fleetInfo, grid, wells, readOnly, live, liveCheck, measure, arcs, allArcs,
+      fan: fanMove === 'off' ? null : { manoeuvre: fanMove, speedDelta: fanDelta },
       target: targeted ? { id: targeted.ship.id, reach: targeted.reach } : null,
       t: moves ? performance.now() / 1000 : 0,
       media: media.state === 'ready' ? media.mediaRef.current : null,
@@ -1726,6 +1773,89 @@ export default function VoidMap({
   /* ---- edits ---- */
   const patchShip = (id, patch, key) => commit({ ...map, ships: map.ships.map((s) => (s.id === id ? { ...s, ...patch } : s)) }, key);
   const patchBody = (id, patch, key) => commit({ ...map, bodies: map.bodies.map((b) => (b.id === id ? { ...b, ...patch } : b)) }, key);
+
+  /* ---- squadrons: how many, what, whose, and what shoots them down ----
+     Turrets: one opposed 1d10 + turret rating against 1d10 per craft, each win
+     a craft down (interceptTorpedoes). Fighters: a dogfight, craft by craft
+     (voidcombat.js dogfight). Both HOUSE, rolled here for the GM. */
+  const d10 = () => 1 + Math.floor(Math.random() * 10);
+  const squadronFoes = (sq) => {
+    const team = (x) => (x === 'ally' ? 'player' : x);
+    const out = [];
+    for (const s of map.ships) {
+      if (team(s.side) === team(sq.side)) continue;
+      const inf = fleetInfo[s.id];
+      out.push({ key: `ship:${s.id}`, label: `${s.name}\u2019s turrets${inf && Number.isFinite(inf.turretRating) ? ` (${inf.turretRating})` : ''}` });
+    }
+    for (const b of map.bodies) {
+      if (!isSquadron(b) || b.id === sq.id || !b.count || team(b.side) === team(sq.side)) continue;
+      if (b.craft !== 'fighters' && sq.craft !== 'fighters') continue;
+      out.push({ key: `sq:${b.id}`, label: `${b.name} (${CRAFT_NAMES[b.craft]} \u00d7${b.count})` });
+    }
+    return out;
+  };
+  const engageSquadron = (sq, foeKey) => {
+    const [kind, id] = String(foeKey).split(':');
+    if (kind === 'ship') {
+      const s = map.ships.find((x) => x.id === id);
+      const inf = fleetInfo[id] || {};
+      const rating = Number.isFinite(inf.turretRating) ? inf.turretRating : 1;
+      const rolls = Array.from({ length: sq.count }, () => ({ turret: d10(), torpedo: d10() }));
+      const r = interceptTorpedoes({ turretRating: rating, torpedoRating: 0, rolls });
+      patchBody(sq.id, { count: Math.max(0, sq.count - r.stopped) });
+      setSqNote(`${s ? s.name : 'Turrets'} (turrets ${rating}) shot down ${r.stopped} of ${sq.count}. ${Math.max(0, sq.count - r.stopped)} left.`);
+      return;
+    }
+    const foe = map.bodies.find((b) => b.id === id);
+    if (!foe) return;
+    // The fighters are whichever side is fighters; the other is the foe.
+    const [fi, fo] = foe.craft === 'fighters' ? [foe, sq] : [sq, foe];
+    const pairs = Math.min(fi.count, fo.count);
+    const rolls = Array.from({ length: pairs }, () => ({ fighter: d10(), foe: d10() }));
+    const r = dogfight({ fighters: fi.count, foes: fo.count, foeCraft: fo.craft, rolls });
+    commit({ ...map, bodies: map.bodies.map((b) => (
+      b.id === fi.id ? { ...b, count: Math.max(0, b.count - r.fightersLost) }
+        : b.id === fo.id ? { ...b, count: Math.max(0, b.count - r.foesLost) } : b)) });
+    setSqNote(`${fi.name} against ${fo.name}: ${pairs} pairs. ${fo.name} lost ${r.foesLost}, ${fi.name} lost ${r.fightersLost}.`);
+  };
+  const squadronControls = (sq) => {
+    const foes = squadronFoes(sq);
+    const pick = foes.some((f) => f.key === sqFoe) ? sqFoe : (foes[0] ? foes[0].key : '');
+    return (
+      <>
+        {sq.kind === 'attack_craft' && (
+          <label>Craft
+            <select className="rt-sel" value={sq.craft} onChange={(e) => patchBody(sq.id, { craft: e.target.value })}>
+              {CRAFT_TYPES.map((c) => <option key={c} value={c}>{CRAFT_NAMES[c]}</option>)}
+            </select>
+          </label>
+        )}
+        <label>How many {numInput(sq.count, (v) => patchBody(sq.id, { count: Math.max(0, Math.min(MAX_SQUADRON, Math.round(v))) }, `cnt-${sq.id}`), { min: 0, max: MAX_SQUADRON, step: 1 })}</label>
+        <label>Side
+          <select className="rt-sel" value={sq.side} onChange={(e) => patchBody(sq.id, { side: e.target.value })}>
+            {SIDES.map((x) => <option key={x} value={x}>{SIDE_NAME[x]}</option>)}
+          </select>
+        </label>
+        <p className="rt-vm-p rt-vm-wide">
+          {sq.craft === 'fighters'
+            ? 'Fighters strike no ships. They dogfight enemy craft and shoot down torpedoes they meet.'
+            : sq.craft === 'assault'
+              ? 'Each boat that reaches a ship strikes it, and puts a boarding party aboard.'
+              : `Each one strikes an enemy ship it passes over: ${sq.count} strikes.`}
+          {' '}House rules.
+        </p>
+        {foes.length > 0 && sq.count > 0 && (
+          <div className="rt-vm-row rt-vm-wide">
+            <select className="rt-sel" value={pick} aria-label="Shot at by" onChange={(e) => setSqFoe(e.target.value)}>
+              {foes.map((f) => <option key={f.key} value={f.key}>{f.label}</option>)}
+            </select>
+            <button type="button" className="rt-btn" onClick={() => engageSquadron(sq, pick)}>Roll</button>
+          </div>
+        )}
+        {sqNote && <p className="rt-vm-p rt-vm-wide" role="status">{sqNote}</p>}
+      </>
+    );
+  };
   const patchField = (id, patch, key) => commit({ ...map, fields: map.fields.map((f) => (f.id === id ? { ...f, ...patch } : f)) }, key);
   // Off the chart, and any range pinned to it.
   const removeSel = () => {
@@ -1820,8 +1950,8 @@ export default function VoidMap({
       station: { kind: 'station', name: 'Station', r: 2.2, tone: '#b59a62' },
       hulk: { kind: 'hulk', name: 'Hulk', r: 1.3, tone: '#7b7f86' },
       // HOUSE: a salvo's speed and blow, for the GM to change on the chart.
-      torpedoes: { kind: 'torpedoes', name: 'Torpedo salvo', r: 0.7, tone: '#d98a4a', course: courseFrom(0, 10), strike: { n: 2, d: 10, bonus: 4, armour: true } },
-      attack_craft: { kind: 'attack_craft', name: 'Attack craft', r: 0.8, tone: '#9ac6e8', course: courseFrom(0, 8), strike: { n: 1, d: 10, bonus: 4, armour: true } }
+      torpedoes: { kind: 'torpedoes', name: 'Torpedo salvo', r: 0.7, tone: '#d98a4a', course: courseFrom(0, 10), strike: { n: 2, d: 10, bonus: 4, armour: true }, count: 6, side: 'enemy' },
+      attack_craft: { kind: 'attack_craft', name: 'Attack craft', r: 0.8, tone: '#9ac6e8', course: courseFrom(0, 8), strike: { n: 1, d: 10, bonus: 4, armour: true }, craft: 'bombers', count: 4, side: 'enemy' }
     };
     if (bodyDefs[what]) {
       commit({ ...map, bodies: [...map.bodies, { ...bodyDefs[what], id, x: c.x, y: c.y, state: 'seen', note: '' }] });
@@ -2409,6 +2539,32 @@ export default function VoidMap({
                 <div className="rt-vm-sub">
                   {info.speed ? `Speed ${info.speed} VU` : ''}
                   {info.detection ? ` · Detection ${info.detection}` : ''}
+                  {info.detection && shipTerrain.some((t) => t.detection) ? ` (${info.detection + shipTerrain.reduce((n, t) => n + t.detection, 0)} here)` : ''}
+                </div>
+              )}
+              {shipTerrain.length > 0 && (
+                <ul className="rt-vm-terrain">
+                  {shipTerrain.map((t) => <li key={t.id}>{t.text}</li>)}
+                </ul>
+              )}
+              {info && info.speed > 0 && (
+                <div className="rt-vm-fan">
+                  <div className="rt-vm-sub">Preview a manoeuvre</div>
+                  <div className="rt-vm-add">
+                    {['off', 'basic', 'adjust_bearing', 'come_to_new_heading'].map((m) => (
+                      <button key={m} type="button" className={'rt-vm-chipbtn' + (fanMove === m ? ' on' : '')}
+                        title={FAN_HINT[m]} aria-pressed={fanMove === m} onClick={() => setFanMove(m)}>
+                        {m === 'off' ? 'Off' : FAN_NAME[m]}
+                      </button>
+                    ))}
+                  </div>
+                  {fanMove !== 'off' && (
+                    <label className="rt-vm-wide">Adjust Speed
+                      <select className="rt-sel" value={fanDelta} onChange={(e) => setFanDelta(Number(e.target.value))}>
+                        {[-4, -3, -2, -1, 0, 1, 2, 3, 4].map((d) => <option key={d} value={d}>{d > 0 ? `+${d}` : d} VU{d === 0 ? ' (as is)' : ''}</option>)}
+                      </select>
+                    </label>
+                  )}
                 </div>
               )}
               {!readOnly && (
@@ -2702,7 +2858,10 @@ export default function VoidMap({
           {selBody ? (
             <div className="rt-vm-card">
               <div className="rt-vm-h">{selBody.name}</div>
-              <div className="rt-vm-sub">{BODY_KINDS[selBody.kind].name} {'·'} radius {selBody.r} VU</div>
+              <div className="rt-vm-sub">
+                {isSquadron(selBody) ? `${CRAFT_NAMES[selBody.craft]} \u00d7${selBody.count} \u00b7 ${SIDE_NAME[selBody.side]}` : BODY_KINDS[selBody.kind].name}
+                {' · '}radius {selBody.r} VU
+              </div>
               {selBody.note && <p className="rt-vm-p">{selBody.note}</p>}
               {!readOnly && (
                 <div className="rt-vm-grid">
@@ -2715,6 +2874,7 @@ export default function VoidMap({
                     </select>
                   </label>
                   <label className="rt-vm-wide">Note <textarea className="rt-field" rows={2} value={selBody.note} onChange={(e) => patchBody(selBody.id, { note: e.target.value }, `note-${selBody.id}`)} /></label>
+                  {isSquadron(selBody) && squadronControls(selBody)}
                   {moverControls(selBody, (patch) => patchBody(selBody.id, patch, `mv-${selBody.id}`), 'body')}
                   <div className="rt-vm-row">
                     <button type="button" className="rt-ico-btn" title="Turn 15° left (Shift+R)" aria-label="Turn left" onClick={() => rotateSel(-15)}><Ico name="turnLeft" /></button>
@@ -2730,6 +2890,7 @@ export default function VoidMap({
               <div className="rt-vm-sub">
                 {selField.shotMod ? `Shots through: ${selField.shotMod}` : 'No effect on shots'}
                 {selField.moveMod != null ? ` · Pilot test ${selField.moveMod}` : ''}
+                {selField.detection ? ` · Detection inside ${selField.detection > 0 ? '+' : ''}${selField.detection}` : ''}
               </div>
               {selField.note && <p className="rt-vm-p">{selField.note}</p>}
               {!readOnly && (
@@ -2737,6 +2898,7 @@ export default function VoidMap({
                   <label className="rt-vm-wide">Name <input className="rt-field" value={selField.name} onChange={(e) => patchField(selField.id, { name: e.target.value }, `n-${selField.id}`)} /></label>
                   <label>Shot modifier {numInput(selField.shotMod, (v) => patchField(selField.id, { shotMod: Math.round(v) }, `s-${selField.id}`), { step: 5, min: -50, max: 50 })}</label>
                   <label>Pilot test {numInput(selField.moveMod == null ? '' : selField.moveMod, (v) => patchField(selField.id, { moveMod: Math.round(v) }, `m-${selField.id}`), { step: 5, min: -50, max: 50, placeholder: 'none' })}</label>
+                  <label>Detection inside {numInput(selField.detection, (v) => patchField(selField.id, { detection: Math.round(v) }, `d-${selField.id}`), { step: 5, min: -50, max: 50 })}</label>
                   {selField.shape === 'circle'
                     ? <label>Radius {numInput(selField.r, (v) => patchField(selField.id, { r: Math.max(0.5, v) }, `r-${selField.id}`), { step: 0.5, min: 0.5 })}</label>
                     : <label>Width {numInput(selField.w, (v) => patchField(selField.id, { w: Math.max(1, v) }, `w-${selField.id}`), { step: 1, min: 1 })}</label>}

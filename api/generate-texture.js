@@ -18,6 +18,7 @@ import {
   buildTexturePrompt, buildSpritesPrompt, buildVoidSpritesPrompt, buildBackdropPrompt, buildHandoutPrompt,
   IMAGE_ASPECTS, HANDOUT_ASPECTS
 } from "../lib/mapprompt.js";
+import { buildPropSheetPrompt } from "../lib/mapprompt.js";
 import {
   buildSketchReadPrompt, readReading, READING_SCHEMA, READ_IMAGE_TYPES, MAX_READ_IMAGE_CHARS
 } from "../lib/sketchprompt.js";
@@ -139,6 +140,11 @@ export default async function handler(req, res) {
     let imageConfig = null;
     const images = [];
     if (body.kind === "sprites") prompt = buildSpritesPrompt(body);
+    else if (body.kind === "prop_sheet") {
+      // The prop library painted (src/props.js), sixteen at a time.
+      prompt = buildPropSheetPrompt(body);
+      imageConfig = { aspectRatio: "1:1", imageSize: "2K" };
+    }
     else if (body.kind === "void_sprites") {
       prompt = buildVoidSpritesPrompt(body);
       imageConfig = { aspectRatio: "1:1", imageSize: "2K" };

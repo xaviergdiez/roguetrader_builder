@@ -44,7 +44,7 @@ import {
   addHandout, withdrawHandout, mayReadHandout, handoutImageKey, HANDOUT_IMAGE_TTL,
   authorizeWrite, authorizeEvent,
   newShip, applyPatch, applyWrite, appendLog, redactShip, redactDynasty,
-  mirrorPlayerWounds, authorizeGroundEvent
+  mirrorPlayerWounds, authorizeGroundEvent, setReady
 } from "../lib/bridge.js";
 import { applyEvent } from "../src/voidcombat.js";
 import { applyGroundEvent } from "../src/groundcombat.js";
@@ -287,6 +287,18 @@ async function handle(req, res) {
       ship: redactShip(next, { isGm: auth.isGm }),
       rev: next.rev
     });
+  }
+
+  /* ------------------------- done for this phase -------------------------
+     A seated player marks their station done, or not, for the phase the
+     ship is in now. Set server-side so the mark is always for the current
+     phase, whatever the client last saw. */
+
+  if (action === "ready") {
+    const { ship: next, error } = setReady(ship, dynasty, { uid, ready: body.ready !== false });
+    if (error) return res.status(403).json({ error });
+    await redis.set(shipKey(code), next);
+    return res.status(200).json({ ship: redactShip(next, { isGm: isGm(dynasty, uid), charIds: charIdsFor(dynasty, uid) }), rev: next.rev });
   }
 
   /* --------------------------- a private word ---------------------------

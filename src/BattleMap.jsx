@@ -28,7 +28,7 @@ import {
 import {
   deckMoves, MOTION_FRAME_MS, VIDEO_FRAME_MS, MOTION_MAX_SQUARES, rainStreaks, drift, flicker, sparkArc, rush
 } from './motion.js';
-import { putLocalFile } from './localfiles.js';
+import { putLocalFile, getLocalFile } from './localfiles.js';
 import {
   AREA_COLOURS, areaColour, newArea, areaById, areaAt, paintArea, updateArea, removeArea, labelCell, areasForTable
 } from './areas.js';
@@ -45,6 +45,10 @@ import { measureMedia } from './measureMedia.js';
 import { readUvtt, uvttToMap, mapToUvtt, UVTT_METRES_PER_SQUARE } from './uvtt.js';
 import { runFrames, reveal } from './gsapcdn.js';
 import { drawDoor } from './doorart.js';
+import { PROP_TYPES, PROP_GROUPS, PROP_SHEETS, propTypeById, readProp, propAt, propSquares, newPropId, PROP_TURN, PROP_STEP, PROP_SCALE_MIN, PROP_SCALE_MAX } from './props.js';
+import { drawPropArt } from './propart.js';
+import { readPictureWalls, lumaOf } from './picwalls.js';
+import { printPlan, buildPdf, sheetPage, PAPERS, SQUARE_SIZES } from './printpdf.js';
 import { wallLook, thinSides, floorRooms, roomTileTransform, noiseTile, grimeStrength, deckOutline } from './maplook.js';
 import {
   TRIGGER_WHEN, TRIGGER_DOORS, newTrigger, triggerById, triggerAt, paintTrigger, updateTrigger, rearmAll, anyArmed
@@ -91,6 +95,7 @@ const MODES = [
   { id: 'door', label: 'Door', icon: 'door' },
   { id: 'wall', label: 'Thin wall', icon: 'wall' },
   { id: 'cover', label: 'Cover', icon: 'cover' },
+  { id: 'prop', label: 'Props', icon: 'prop' },
   { id: 'hazard', label: 'Hazard', icon: 'hazard' },
   { id: 'obscure', label: 'Foliage / smoke', icon: 'foliage' },
   { id: 'light', label: 'Light', icon: 'light' },
@@ -116,7 +121,7 @@ const MODES = [
    deck. It lives on Play only. */
 /* Light is on both: a deck is built with its dark corridors, and the lumens
    go out mid-session. */
-const BUILD_TOOLS = ['sketch', 'stamp', 'paint', 'ground', 'erase', 'door', 'wall', 'cover', 'hazard', 'obscure', 'light', 'marker', 'trigger', 'area', 'measure'];
+const BUILD_TOOLS = ['sketch', 'stamp', 'paint', 'ground', 'erase', 'door', 'wall', 'cover', 'prop', 'hazard', 'obscure', 'light', 'marker', 'trigger', 'area', 'measure'];
 const PLAY_TOOLS = ['fog', 'start', 'contact', 'noise', 'light', 'trigger', 'area', 'overlay', 'measure'];
 
 /* Markers that are part of the deck rather than laid on it mid-session: a
@@ -235,6 +240,7 @@ const ICONS = {
   sketch: <><path d="M4 20l4-1 11-11-3-3L5 16z" /><path d="M14 6l3 3" /></>,
   picture: <><rect x="3" y="5" width="18" height="14" /><path d="M3 16l5-5 4 4 3-3 6 6" /><circle cx="16" cy="9" r="1.5" /></>,
   cover: <><rect x="4" y="5" width="16" height="14" /><path d="M4 5l16 14M20 5L4 19" /></>,
+  prop: <><rect x="4" y="9" width="16" height="6" rx="1" /><path d="M6 15v4M18 15v4M6 9V6h12v3" /></>,
   hazard: <><path d="M12 3l10 18H2z" /><path d="M12 10v5M12 18v.5" /></>,
   foliage: <><path d="M7 18a4 4 0 010-8 5 5 0 019.5-1A4.5 4.5 0 0117 18z" /></>,
   contact: <><circle cx="12" cy="12" r="2" fill="currentColor" /><circle cx="12" cy="12" r="6" /><circle cx="12" cy="12" r="10" /></>,
@@ -255,6 +261,7 @@ const ICONS = {
   fit: <><path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5" /></>,
   download: <><path d="M12 3v12M7 10l5 5 5-5M4 21h16" /></>,
   vtt: <><path d="M14 3h7v7M21 3l-9 9" /><path d="M19 14v6H4V5h6" /></>,
+  print: <><path d="M6 9V3h12v6" /><rect x="3" y="9" width="18" height="8" rx="1" /><path d="M7 14h10v7H7z" /></>,
   trash: <><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6" /></>,
   hide: <><path d="M3 3l18 18" /><path d="M10.6 6.1A9.8 9.8 0 0112 6c5 0 8.5 4 10 6-.7 1-1.8 2.3-3.2 3.4M6.5 7.3C4.2 8.8 2.6 10.9 2 12c1.5 2 5 6 10 6 1.5 0 2.8-.3 4-.9" /></>,
   show: <><path d="M2 12c1.5-2 5-6 10-6s8.5 4 10 6c-1.5 2-5 6-10 6S3.5 14 2 12z" /><circle cx="12" cy="12" r="3" /></>,
@@ -1185,6 +1192,19 @@ export default function BattleMap({
   const [tileId, setTileId] = useToolOption(shared, 'tileId', 'corridor_1x5');
   const [rotation, setRotation] = useToolOption(shared, 'rotation', 0);
   const [markerType, setMarkerType] = useToolOption(shared, 'markerType', 'objective');
+  // The Props tool: what is laid next, turned and sized; and the prop in hand.
+  const [propType, setPropType] = useToolOption(shared, 'propType', 'pew');
+  const [propRot, setPropRot] = useToolOption(shared, 'propRot', 0);
+  const [propScale, setPropScale] = useToolOption(shared, 'propScale', 1);
+  const [propSel, setPropSel] = useState(null);
+  const [propPainted, setPropPainted] = useToolOption(shared, 'propPainted', true);
+  const [propSheetBusy, setPropSheetBusy] = useState(false);
+  const [propNote, setPropNote] = useState('');
+  const propDragRef = useRef(null);
+  const propKeyRef = useRef(null);
+  // Painted prop sheets, cut, per ground: { [themeId]: { [propId]: canvas } }.
+  const propArtRef = useRef({});
+  const [propArtTick, setPropArtTick] = useState(0);
   const [brush, setBrush] = useToolOption(shared, 'brush', 1);
   // How big a cloud the right-click menu lays: smoke is an area, and one square
   // of it is no smoke at all. Apart from the brush so changing one is not
@@ -2110,6 +2130,146 @@ export default function BattleMap({
     return () => w.removeEventListener('mouseup', up);
   }, [mode, win]);
 
+  /* THE PROPS TOOL. A press on a prop takes it in hand and drags it (Alt
+     drags a copy); a press on open deck lays the prop chosen, turned and
+     sized as set, and takes that in hand. The prop in hand turns with [ and ]
+     (Shift for a quarter turn), grows and shrinks with = and -, and goes
+     with Delete. Positions snap to the quarter square. */
+  const snapQ = (v) => Math.round(v / PROP_STEP) * PROP_STEP;
+  const pressProp = (f, copy = false) => {
+    if (!f) return;
+    const hit = propAt(m.props, f);
+    if (hit) {
+      let held = hit;
+      if (copy) {
+        held = { ...hit, id: newPropId() };
+        patch({ props: [...m.props, held] });
+      }
+      setPropSel(held.id);
+      startPropDrag(held, f);
+      return;
+    }
+    // Laid on the deck, not in the void beside it.
+    if (Object.keys(m.floor).length && !m.floor[Math.floor(f.x) + ',' + Math.floor(f.y)]) { setPropSel(null); return; }
+    const p = readProp({ id: newPropId(), type: propType, x: f.x, y: f.y, rot: propRot, scale: propScale }, m.cols, m.rows);
+    if (!p) return;
+    patch({ props: [...m.props, p] });
+    setPropSel(p.id);
+  };
+  const dragPropRef = useRef(null);
+  dragPropRef.current = (ev) => {
+    const d = propDragRef.current;
+    const f = fracFromEvent(ev);
+    if (!d || !f) return;
+    const x = snapQ(d.start.x + f.x - d.from.x), y = snapQ(d.start.y + f.y - d.from.y);
+    const cur = mapRef.current.props;
+    const now = cur.find((p) => p.id === d.id);
+    if (!now || (now.x === x && now.y === y)) return;
+    patch({ props: cur.map((p) => (p.id === d.id ? { ...p, x: Math.max(0, Math.min(m.cols, x)), y: Math.max(0, Math.min(m.rows, y)) } : p)) });
+  };
+  const startPropDrag = (prop, from) => {
+    propDragRef.current = { id: prop.id, from, start: { x: prop.x, y: prop.y } };
+    const w = win || window;
+    const move = (ev) => { if (propDragRef.current) dragPropRef.current(ev); };
+    const up = () => {
+      propDragRef.current = null;
+      gestureRef.current = false;
+      w.removeEventListener('mousemove', move);
+      w.removeEventListener('mouseup', up);
+    };
+    w.addEventListener('mousemove', move);
+    w.addEventListener('mouseup', up);
+  };
+  const changeProp = (id, fn) => {
+    const cur = mapRef.current.props;
+    patch({ props: cur.map((p) => (p.id === id ? readProp(fn(p), m.cols, m.rows) || p : p)) });
+    gestureRef.current = false;
+  };
+  const removeProp = (id) => {
+    patch({ props: mapRef.current.props.filter((p) => p.id !== id) });
+    gestureRef.current = false;
+    if (propSel === id) setPropSel(null);
+  };
+  propKeyRef.current = (k, e) => {
+    if (mode !== 'prop' || tab !== 'build' || !propSel) return false;
+    if (!m.props.some((p) => p.id === propSel)) return false;
+    const turn = e.shiftKey ? 90 : PROP_TURN;
+    if (k === '[' || k === '{') { changeProp(propSel, (p) => ({ ...p, rot: p.rot - turn })); return true; }
+    if (k === ']' || k === '}') { changeProp(propSel, (p) => ({ ...p, rot: p.rot + turn })); return true; }
+    if (k === '=' || k === '+') { changeProp(propSel, (p) => ({ ...p, scale: p.scale + 0.25 })); return true; }
+    if (k === '-' || k === '_') { changeProp(propSel, (p) => ({ ...p, scale: p.scale - 0.25 })); return true; }
+    if (k === 'delete' || k === 'backspace') { removeProp(propSel); return true; }
+    if (k === 'escape') { setPropSel(null); return true; }
+    return false;
+  };
+
+  /* PAINTED PROPS: the two sheets of sixteen painted for a ground (one image
+     each, so they share a light and a wear), kept in this browser and cut by
+     position. */
+  const propSheetKey = (gid, i) => `propsheet:${gid}:${i}`;
+  const propGrounds = useMemo(() => {
+    const ids = new Set();
+    for (const p of m.props) ids.add(m.ground[Math.floor(p.x) + ',' + Math.floor(p.y)] || m.theme);
+    return [...ids].sort().join('|');
+  }, [m.props, m.ground, m.theme]);
+  useEffect(() => {
+    let gone = false;
+    (async () => {
+      for (const gid of propGrounds ? propGrounds.split('|') : []) {
+        if (propArtRef.current[gid]) continue;
+        const cut = {};
+        for (let i = 0; i < PROP_SHEETS.length; i++) {
+          const rec = await getLocalFile(propSheetKey(gid, i)).catch(() => null);
+          if (!rec || !rec.blob) continue;
+          const url = URL.createObjectURL(rec.blob);
+          try {
+            const img = await imageFrom(url);
+            const side = Math.min(img.naturalWidth, img.naturalHeight);
+            PROP_SHEETS[i].forEach((id, slot) => {
+              const r = cellRect(slot, side, side);
+              const c = document.createElement('canvas');
+              c.width = r.w; c.height = r.h;
+              c.getContext('2d').drawImage(img, r.x, r.y, r.w, r.h, 0, 0, r.w, r.h);
+              cut[id] = c;
+            });
+          } catch { /* a sheet that will not open is left out */ } finally { URL.revokeObjectURL(url); }
+        }
+        if (gone) return;
+        if (Object.keys(cut).length) { propArtRef.current = { ...propArtRef.current, [gid]: cut }; setPropArtTick((t) => t + 1); }
+      }
+    })();
+    return () => { gone = true; };
+  }, [propGrounds, propArtTick]);   // eslint-disable-line react-hooks/exhaustive-deps
+
+  const paintPropSheets = async () => {
+    const gid = m.theme;
+    const t = resolveTheme(gid, customThemes) || theme;
+    setPropSheetBusy(true); setPropNote('Painting the props: two sheets, about thirty seconds each\u2026');
+    try {
+      for (let i = 0; i < PROP_SHEETS.length; i++) {
+        const res = await fetch('/api/generate-texture', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ kind: 'prop_sheet', sheet: i, describe: [t.name, t.subtitle, t.desc].filter(Boolean).join('. ').slice(0, 280) })
+        });
+        if (!res.ok) {
+          let why = res.status === 401 ? 'Sign in to paint props.' : `Painting failed (${res.status})`;
+          try { why = (await res.json()).error || why; } catch { /* not json */ }
+          throw new Error(why);
+        }
+        const keyed = await keySheet(await res.blob(), { store: 1024, quality: 0.85 });
+        const blob = await (await fetch(keyed)).blob();
+        await putLocalFile(propSheetKey(gid, i), blob, { name: `${t.name} props ${i + 1}` });
+      }
+      propArtRef.current = { ...propArtRef.current, [gid]: undefined };
+      delete propArtRef.current[gid];
+      setPropArtTick((x) => x + 1);
+      setPropPainted(true);
+      setPropNote(`Painted for ${t.name}. They are kept in this browser; switch \u201cPainted\u201d off to go back to the drawn ones.`);
+    } catch (e) {
+      setPropNote(e.message || 'Painting failed.');
+    } finally { setPropSheetBusy(false); }
+  };
+
   const startPictureDrag = (kind, from) => {
     picDragRef.current = { kind, from, start: { ...m.backdrop } };
     const w = win || window;
@@ -2524,6 +2684,8 @@ export default function BattleMap({
       if (e.metaKey || e.ctrlKey || e.altKey) return;    // leave browser shortcuts alone
       // The arrows nudge a picture being placed, and do nothing else here.
       if (k.startsWith('arrow') && nudgeRef.current && nudgeRef.current(k, e.shiftKey)) { e.preventDefault(); return; }
+      // The prop in hand: [ ] turn it, = - size it, Delete takes it away.
+      if (propKeyRef.current && propKeyRef.current(k, e)) { e.preventDefault(); return; }
       // R is two things. Held with a click it turns the painted map; tapped on
       // its own it turns the tile about to be stamped. Which one it was is
       // only known when the key comes up.
@@ -3137,7 +3299,9 @@ export default function BattleMap({
 
     ctx.save();
     ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.fillStyle = '#05070a';
+    // frame.paper: off the deck is white, for a sheet that is printed.
+    const voidFill = frame.paper ? '#ffffff' : '#05070a';
+    ctx.fillStyle = voidFill;
     ctx.fillRect(0, 0, frame.width, frame.height);
     ctx.setTransform(z, 0, 0, z, -frame.left, -frame.top);
 
@@ -3439,7 +3603,7 @@ export default function BattleMap({
         const { squares, shaped, mass } = outlinePaths(outline, px);
         ctx.save();
         // Outside the shaped line is void, as off the deck: the corner is cut.
-        ctx.fillStyle = '#05070a';
+        ctx.fillStyle = voidFill;
         ctx.fill(mass, 'evenodd');
         ctx.clip(squares, 'evenodd');
         ctx.lineJoin = 'round';
@@ -3578,6 +3742,34 @@ export default function BattleMap({
         drawDrag(ctx, c.x * px, c.y * px, px, c.dx, c.dy, c.d, VENT_REACH_SQUARES);
       }
 
+      // 3b3. PROPS (props.js): furniture and clutter laid freely, turned and
+      //      sized, each in the colours of the ground under its centre, or as
+      //      painted for that ground when a sheet has been painted.
+      if (m.props.length) {
+        const propLooks = new Map();
+        const propLook = (id) => {
+          if (!propLooks.has(id)) {
+            const t = resolveTheme(id, customThemes) || theme;
+            propLooks.set(id, { look: wallLook(t), accent: t.accent });
+          }
+          return propLooks.get(id);
+        };
+        for (const p of m.props) {
+          const t = propTypeById(p.type);
+          if (!t) continue;
+          const reach = Math.max(t.w, t.h) * p.scale;
+          if (p.x + reach < c0 || p.x - reach > c1 + 1 || p.y + reach < r0 || p.y - reach > r1 + 1) continue;
+          const gid = m.ground[Math.floor(p.x) + ',' + Math.floor(p.y)] || m.theme;
+          const lk = propLook(gid);
+          const sheet = propPainted ? propArtRef.current[gid] : null;
+          drawPropArt(ctx, {
+            type: t, prop: p, px, z, look: lk.look, accent: lk.accent,
+            painted: sheet ? sheet[t.id] || null : null,
+            selected: !clean && !proj && mode === 'prop' && propSel === p.id
+          });
+        }
+      }
+
       // 3c. Cover. Sight-blocking cover fills its square; cover you can shoot
       //     over is drawn as a low bar, so the two are told apart at a glance
       //     from across the table rather than by remembering which is which.
@@ -3647,7 +3839,8 @@ export default function BattleMap({
       // 4. The grid, for the table to count squares off. Only the lines in
       //    view: a deck 500 across has a thousand of them. Over a picture
       //    that carries its own grid, the GM may leave this one off.
-      if (!clean && (!bd || bd.grid)) {
+      // frame.grid: the grid even in a clean picture (a printed sheet wants it).
+      if ((!clean || frame.grid) && (!bd || bd.grid)) {
       ctx.save();
       ctx.globalAlpha = theme.gridAlpha;
       ctx.strokeStyle = theme.grid;
@@ -4667,7 +4860,7 @@ export default function BattleMap({
        drawn as grey boxes that read as faint debris; now that they are
        photographs of crates it reads as the deck not having cleared at all. */
     patch({
-      floor: {}, doors: {}, markers: {}, cover: {}, hazards: {}, obscuring: {},
+      floor: {}, doors: {}, markers: {}, cover: {}, props: [], hazards: {}, obscuring: {},
       contacts: {}, ground: {}, explored: {}, mapped: {}, light: {}, walls: {}, viewpoint: null
     });
     originRef.current = null; measureRef.current = null;
@@ -4771,7 +4964,7 @@ export default function BattleMap({
     patch({
       cols: im.cols, rows: im.rows, metresPerSquare: im.metresPerSquare, lighting: im.lighting,
       floor: im.floor, walls: im.walls, doors: im.doors, light: im.light, backdrop: im.backdrop,
-      ground: {}, cover: {}, hazards: {}, obscuring: {}, markers: im.markers, contacts: {},
+      ground: {}, cover: {}, props: [], hazards: {}, obscuring: {}, markers: im.markers, contacts: {},
       explored: {}, mapped: {}, viewpoint: null, start: null, customTexture: null
     });
     const lit = notes.lighting !== 'clear'
@@ -4785,6 +4978,50 @@ export default function BattleMap({
       + ' Choose the room the party starts in with the flag before playing it.');
   };
   const movePicture = (next) => patch({ backdrop: readBackdrop({ ...m.backdrop, ...next }) });
+
+  /* FINDING THE WALLS IN THE PICTURE (picwalls.js): the squares the picture
+     covers read from its pixels into floor, thin walls and doors, in place of
+     whatever was drawn on those squares. Read at 24 pixels to the square,
+     from the picture as it lies on the grid now, so place it first. */
+  const [picDoors, setPicDoors] = useState(true);
+  const findPictureWalls = async () => {
+    const media = mediaRef.current, b = m.backdrop;
+    if (!b || !media || media.id !== b.id || !media.width) { setPicNote('The picture has to be on this computer, and shown, to be read.'); return; }
+    const gx0 = Math.max(0, Math.ceil(b.x - 1e-6)), gy0 = Math.max(0, Math.ceil(b.y - 1e-6));
+    const gx1 = Math.min(m.cols, Math.floor(b.x + b.w + 1e-6)), gy1 = Math.min(m.rows, Math.floor(b.y + b.h + 1e-6));
+    const cols = gx1 - gx0, rows = gy1 - gy0;
+    if (cols < 2 || rows < 2) { setPicNote('The picture covers too few whole squares to read.'); return; }
+    const S = 24, W = cols * S, H = rows * S;
+    const c = document.createElement('canvas');
+    c.width = W; c.height = H;
+    const g = c.getContext('2d', { willReadFrequently: true });
+    const kx = media.width / b.w, ky = media.height / b.h;
+    let read;
+    try {
+      g.drawImage(media.el, (gx0 - b.x) * kx, (gy0 - b.y) * ky, cols * kx, rows * ky, 0, 0, W, H);
+      read = readPictureWalls({ luma: lumaOf(g.getImageData(0, 0, W, H).data, W, H), W, H, cols, rows, x0: gx0, y0: gy0, doorsInGaps: picDoors });
+    } catch {
+      setPicNote('This browser would not let the picture be read.');
+      return;
+    }
+    const inside = (k) => { const [x, y] = k.split(',').map(Number); return x >= gx0 && x < gx1 && y >= gy0 && y < gy1; };
+    const keep = (layer) => Object.fromEntries(Object.entries(layer).filter(([k]) => !inside(k)));
+    if ((Object.keys(m.floor).some(inside)) && !await confirmInMap({
+      title: 'Replace what is drawn under the picture?',
+      body: 'The floor, thin walls and doors on the squares the picture covers are read again from the picture.'
+        + ' Everything else stays. Undo puts it back.',
+      yes: 'Read the walls'
+    })) return;
+    patch({
+      floor: { ...keep(m.floor), ...read.floor },
+      walls: { ...keep(m.walls), ...read.walls },
+      doors: { ...keep(m.doors), ...read.doors }
+    });
+    gestureRef.current = false;
+    const n = read.notes;
+    setPicNote(`Read ${n.squares} of ${n.of} squares as floor, ${n.walls} thin wall${n.walls === 1 ? '' : 's'} and ${n.doors} door${n.doors === 1 ? '' : 's'}.`
+      + ' Check it with fog on or the Thin wall and Door tools, and paint over what it got wrong.');
+  };
   // Wider or narrower, keeping the picture's shape.
   const sizePicture = (across) => {
     const b = m.backdrop;
@@ -4885,7 +5122,7 @@ export default function BattleMap({
     const grounded = sketch.ground && sketch.ground !== m.theme ? { theme: sketch.ground, customTexture: null, ground: {} } : {};
     patch({
       floor: d.floor, doors: d.doors, markers: d.markers, hazards: d.hazards, start: d.start,
-      cover: {}, contacts: {}, explored: {}, viewpoint: null, walls: d.walls,
+      cover: {}, props: [], contacts: {}, explored: {}, viewpoint: null, walls: d.walls,
       // Caves are drawn as rock; built rooms keep whatever wall the GM chose.
       ...(sketch.layout === 'caverns' ? { outline: 'organic' } : m.outline === 'organic' ? { outline: 'square' } : {}),
       ...grounded,
@@ -4998,7 +5235,7 @@ export default function BattleMap({
     if (d.error) { setSketchMsg(d.error); return; }
     patch({
       floor: d.floor, doors: d.doors, markers: {}, hazards: {}, start: null,
-      cover: {}, contacts: {}, explored: {}, viewpoint: null, walls: {},
+      cover: {}, props: [], contacts: {}, explored: {}, viewpoint: null, walls: {},
       sketch: { ...sketch, seed }
     });
     setSketchMsg(`Grew ${d.rooms} room${d.rooms === 1 ? '' : 's'} from ${ex.name || 'the example'} (seed ${seed}), from ${d.patterns} patterns`
@@ -5036,7 +5273,7 @@ export default function BattleMap({
       // Everything that was placed ON the old deck refers to squares that no
       // longer exist. Left behind, a crate sits in the void and a contact
       // pings from inside a wall.
-      cover: {}, hazards: {}, markers: {}, contacts: {},
+      cover: {}, props: [], hazards: {}, markers: {}, contacts: {},
       explored: {}, viewpoint: null,
       ...(genStyle === 'caverns' ? { outline: 'organic' } : m.outline === 'organic' ? { outline: 'square' } : {})
     });
@@ -5247,6 +5484,90 @@ export default function BattleMap({
     el.download = `boarding-map-${m.theme}.png`;
     el.href = c.toDataURL('image/png');
     el.click();
+  };
+
+  /* PRINTING AT TRUE SCALE (printpdf.js): the deck drawn clean at 150 dots
+     to the inch, a sheet at a time, onto as many sheets of A4 or Letter as it
+     takes, with the grid, white where there is no deck, and on each sheet its
+     place in the grid and a one-square ruler. */
+  const [printOpen, setPrintOpen] = useState(false);
+  const [printPaper, setPrintPaper] = useToolOption(shared, 'printPaper', 'a4');
+  const [printSquare, setPrintSquare] = useToolOption(shared, 'printSquare', 'inch');
+  const [printGrid, setPrintGrid] = useToolOption(shared, 'printGrid', true);
+  const [printNote, setPrintNote] = useState('');
+  const [videoBusy, setVideoBusy] = useState(0);
+  const printUsed = (x, y) => {
+    const k = x + ',' + y;
+    return Boolean(m.floor[k] || m.markers[k] || m.cover[k]);
+  };
+  const plan = printOpen ? printPlan({ cols: m.cols, rows: m.rows, paper: printPaper, square: printSquare, used: printUsed }) : null;
+  const makePdf = async () => {
+    if (!plan || !plan.tiles.length) { setPrintNote('There is nothing on the deck to print.'); return; }
+    const doc = (win || window).document;
+    const pps = Math.round((150 * plan.squarePt) / 72);
+    const pages = [];
+    setPrintNote(`Drawing ${plan.tiles.length} sheet${plan.tiles.length === 1 ? '' : 's'}\u2026`);
+    for (const t of plan.tiles) {
+      const c = doc.createElement('canvas');
+      c.width = t.w * pps; c.height = t.h * pps;
+      paint(c.getContext('2d'), { left: t.x * pps, top: t.y * pps, width: c.width, height: c.height, zoom: pps / px, clean: true, grid: printGrid, paper: true });
+      const bytes = new Uint8Array(await (await fetch(c.toDataURL('image/jpeg', 0.9))).arrayBuffer());
+      pages.push(sheetPage(plan, t, { bytes, pxW: c.width, pxH: c.height }, deckName || ''));
+      await new Promise((r) => setTimeout(r, 0));     // let the page breathe between sheets
+    }
+    const view = doc.defaultView || window;
+    const url = view.URL.createObjectURL(new view.Blob([buildPdf(pages, { title: deckName || 'Battle map' })], { type: 'application/pdf' }));
+    const el = doc.createElement('a');
+    el.download = `boarding-map-${m.theme}.pdf`;
+    el.href = url;
+    el.click();
+    view.setTimeout(() => view.URL.revokeObjectURL(url), 5000);
+    setPrintNote(`${plan.tiles.length} sheet${plan.tiles.length === 1 ? '' : 's'} of ${plan.paper}${plan.landscape ? ' landscape' : ''}. Print at 100% and check the ruler on each sheet is one square.`);
+  };
+
+  /* A VIDEO FOR A TV TABLE: the deck drawn clean and moving (rain, smoke,
+     fire, lumens, a moving picture floor) recorded as a loop, up to 1920 by
+     1080, for a screen laid flat with no computer of its own driving it. */
+  const recordVideo = async (seconds) => {
+    const doc = (win || window).document, view = doc.defaultView || window;
+    if (!view.MediaRecorder) { setPrintNote('This browser cannot record video.'); return; }
+    const zoomV = Math.min(1920 / (m.cols * px), 1080 / (m.rows * px), 2);
+    const W = Math.max(2, Math.round((m.cols * px * zoomV) / 2) * 2), H = Math.max(2, Math.round((m.rows * px * zoomV) / 2) * 2);
+    const c = doc.createElement('canvas');
+    c.width = W; c.height = H;
+    const g = c.getContext('2d');
+    const type = ['video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm', 'video/mp4'].find((t) => view.MediaRecorder.isTypeSupported(t));
+    if (!type || !c.captureStream) { setPrintNote('This browser cannot record the map as video.'); return; }
+    const draw = () => paint(g, { left: 0, top: 0, width: W, height: H, zoom: zoomV, clean: true, grid: printGrid });
+    draw();
+    const rec = new view.MediaRecorder(c.captureStream(30), { mimeType: type, videoBitsPerSecond: 8_000_000 });
+    const parts = [];
+    rec.ondataavailable = (e) => { if (e.data && e.data.size) parts.push(e.data); };
+    const done = new Promise((r) => { rec.onstop = r; });
+    rec.start(1000);
+    const end = view.performance.now() + seconds * 1000;
+    setVideoBusy(seconds);
+    await new Promise((resolve) => {
+      const tick = () => {
+        draw();
+        const left = Math.ceil((end - view.performance.now()) / 1000);
+        setVideoBusy(Math.max(1, left));
+        if (view.performance.now() >= end) { resolve(); return; }
+        view.requestAnimationFrame(tick);
+      };
+      view.requestAnimationFrame(tick);
+    });
+    rec.stop();
+    await done;
+    setVideoBusy(0);
+    const ext = type.startsWith('video/mp4') ? 'mp4' : 'webm';
+    const url = view.URL.createObjectURL(new view.Blob(parts, { type: type.split(';')[0] }));
+    const el = doc.createElement('a');
+    el.download = `boarding-map-${m.theme}.${ext}`;
+    el.href = url;
+    el.click();
+    view.setTimeout(() => view.URL.revokeObjectURL(url), 5000);
+    setPrintNote(`A ${seconds}-second loop, ${W}\u00d7${H}.${m.motion && !reducedMotion ? '' : ' Moving effects are off for this deck, so it is a still picture as video; switch them on for rain, smoke and fire.'}`);
   };
 
   /* THE DECK FOR ANOTHER PROGRAM (uvtt.js): Foundry, Owlbear Rodeo, Roll20's
@@ -5537,6 +5858,20 @@ export default function BattleMap({
     const add = (id, title, items) => out.push({
       id, title, items, current: (items.find((i) => i.checked) || {}).label || ''
     });
+    // The topmost prop standing on this square: turn it, size it, copy it, lift it.
+    const propHere = [...m.props].reverse().find((p) => propSquares(p).includes(hereKey));
+    if (propHere) {
+      const t = propTypeById(propHere.type);
+      add('h-prop', t ? t.name : 'Prop', [
+        radio('pr-l', 'Turn 15\u00b0 left', false, () => changeProp(propHere.id, (p) => ({ ...p, rot: p.rot - 15 }))),
+        radio('pr-r', 'Turn 15\u00b0 right', false, () => changeProp(propHere.id, (p) => ({ ...p, rot: p.rot + 15 }))),
+        radio('pr-q', 'Turn a quarter', false, () => changeProp(propHere.id, (p) => ({ ...p, rot: p.rot + 90 }))),
+        radio('pr-up', 'Bigger', false, () => changeProp(propHere.id, (p) => ({ ...p, scale: p.scale + 0.25 }))),
+        radio('pr-dn', 'Smaller', false, () => changeProp(propHere.id, (p) => ({ ...p, scale: p.scale - 0.25 }))),
+        radio('pr-cp', 'Copy it beside', false, () => { patch({ props: [...m.props, { ...propHere, id: newPropId(), x: Math.min(m.cols, propHere.x + 1) }] }); gestureRef.current = false; }),
+        radio('pr-x', 'Take it away', false, () => removeProp(propHere.id))
+      ]);
+    }
     /* A door or hatch on this square, of any kind: the Door tool without the
        tool. A square that already has one keeps its state when the kind is
        changed, so a jammed hatch swapped for a bulkhead is still jammed. Its
@@ -5893,6 +6228,7 @@ export default function BattleMap({
         <div className="rt-bm-group" role="group" aria-label="Deck">
           <IconButton icon="download" label="Export the deck as a PNG" onClick={exportPng} />
           <IconButton icon="vtt" label="Export for Foundry, Owlbear and other VTTs (.dd2vtt: picture, walls, doors, lights)" onClick={exportUvtt} />
+          <IconButton icon="print" label="Print at true scale, or record a video for a TV table" on={printOpen} onClick={() => setPrintOpen((v) => !v)} />
           <IconButton icon="trash" label="Clear the deck" onClick={clearAll} />
         </div>
 
@@ -5911,6 +6247,37 @@ export default function BattleMap({
           This deck is laid over {m.backdrop.name ? `\u201c${m.backdrop.name}\u201d` : 'a picture'}, which is not on this
           computer. It is drawn on its tiled ground until the file is chosen again in the Picture panel.
         </p>
+      )}
+
+      {printOpen && (
+        <div className="rt-bm-gen">
+          <div className="rt-sechead"><h4>Print or record</h4>
+            <button type="button" className="rt-btn ghost" onClick={() => setPrintOpen(false)}>Close</button></div>
+          <div className="rt-bm-bar">
+            <label className="rt-bm-num"><span>Paper</span>
+              <select value={printPaper} onChange={(e) => setPrintPaper(e.target.value)}>
+                {Object.entries(PAPERS).map(([id, pp]) => <option key={id} value={id}>{pp.name}</option>)}
+              </select>
+            </label>
+            <label className="rt-bm-num"><span>A square is</span>
+              <select value={printSquare} onChange={(e) => setPrintSquare(e.target.value)}>
+                {Object.entries(SQUARE_SIZES).map(([id, sz]) => <option key={id} value={id}>{sz.name}</option>)}
+              </select>
+            </label>
+            <label className="rt-bm-num"><input type="checkbox" checked={printGrid} onChange={(e) => setPrintGrid(e.target.checked)} /><span>Grid</span></label>
+            <button type="button" className="rt-btn" onClick={makePdf}>Make the PDF</button>
+            {plan && <span className="rt-bm-hint">{plan.tiles.length} sheet{plan.tiles.length === 1 ? '' : 's'}, {plan.across}\u00d7{plan.down} squares each, {plan.landscape ? 'landscape' : 'portrait'}; empty sheets left out.</span>}
+          </div>
+          <div className="rt-bm-bar">
+            <span className="rt-bm-hint">A looping video of the deck, moving, for a TV laid flat:</span>
+            {[10, 30].map((sec) => (
+              <button key={sec} type="button" className="rt-btn ghost" disabled={videoBusy > 0} onClick={() => recordVideo(sec)}>
+                {videoBusy > 0 ? `Recording\u2026 ${videoBusy} s` : `Record ${sec} s`}
+              </button>
+            ))}
+          </div>
+          {printNote && <p className="rt-bm-hint" role="status">{printNote}</p>}
+        </div>
       )}
 
       {picOpen && (
@@ -6028,6 +6395,16 @@ export default function BattleMap({
               the rooms, sight and blasts all stop at them. Doors go on the square beside the doorway.
             </p>
           </>)}
+          {m.backdrop && m.backdrop.kind === 'image' && (
+            <div className="rt-bm-bar">
+              <button type="button" className="rt-btn" disabled={mediaState !== 'ready'} onClick={findPictureWalls}
+                title="Read the floor, thin walls and doors from the picture's own pixels, on this computer">
+                Find the walls in the picture
+              </button>
+              <label className="rt-bm-num"><input type="checkbox" checked={picDoors} onChange={(e) => setPicDoors(e.target.checked)} /><span>Doors in the gaps</span></label>
+              <span className="rt-bm-hint">Free and instant. Lay the picture on the grid first; dark walls and black void read best.</span>
+            </div>
+          )}
           <GenerateFloor target="deck" cols={m.cols} rows={m.rows} backdrop={m.backdrop} hintClass="rt-bm-hint"
             mediaReady={mediaState === 'ready'} onPicture={layGeneratedPicture} onVideo={layGeneratedVideo}
             planMask={{ has: () => Object.keys(m.floor).length > 0, make: () => deckPlanMask(m) }} />
@@ -6927,6 +7304,58 @@ export default function BattleMap({
           </span>
         </>)}
 
+        {mode === 'prop' && (() => {
+          const sel = m.props.find((p) => p.id === propSel) || null;
+          const selType = sel ? propTypeById(sel.type) : null;
+          const painted = Boolean(propArtRef.current[m.theme]);
+          return (<>
+            <label className="rt-bm-num"><span>Prop</span>
+              <select value={propType} onChange={(e) => setPropType(e.target.value)}>
+                {PROP_GROUPS.map((gname) => (
+                  <optgroup key={gname} label={gname}>
+                    {PROP_TYPES.filter((t) => t.group === gname).map((t) => (
+                      <option key={t.id} value={t.id}>{t.name}{t.cover ? ` \u00b7 ${t.cover === 'low' ? 'low cover' : 'blocks sight'}` : ''}</option>
+                    ))}
+                  </optgroup>
+                ))}
+              </select>
+            </label>
+            <label className="rt-bm-num"><span>Turn</span>
+              <select value={propRot} onChange={(e) => setPropRot(Number(e.target.value))}>
+                {Array.from({ length: 24 }, (_, i) => i * 15).map((d) => <option key={d} value={d}>{d}\u00b0</option>)}
+              </select>
+            </label>
+            <label className="rt-bm-num"><span>Size</span>
+              <select value={propScale} onChange={(e) => setPropScale(Number(e.target.value))}>
+                {[0.5, 0.75, 1, 1.25, 1.5, 2, 2.5, 3].map((v) => <option key={v} value={v}>{v}\u00d7</option>)}
+              </select>
+            </label>
+            {sel && selType && (
+              <span className="rt-bm-bar">
+                <strong>{selType.name}</strong>
+                <button type="button" className="rt-btn ghost" onClick={() => changeProp(sel.id, (p) => ({ ...p, rot: p.rot - 15 }))} title="[ (Shift: a quarter turn)">\u21ba</button>
+                <button type="button" className="rt-btn ghost" onClick={() => changeProp(sel.id, (p) => ({ ...p, rot: p.rot + 15 }))} title="]">\u21bb</button>
+                <button type="button" className="rt-btn ghost" onClick={() => changeProp(sel.id, (p) => ({ ...p, scale: p.scale - 0.25 }))} title="-">\u2212</button>
+                <button type="button" className="rt-btn ghost" onClick={() => changeProp(sel.id, (p) => ({ ...p, scale: p.scale + 0.25 }))} title="=">+</button>
+                <button type="button" className="rt-btn ghost" onClick={() => removeProp(sel.id)} title="Delete">Take away</button>
+              </span>
+            )}
+            <label className="rt-bm-num" title="Use the sheet painted for this ground, where there is one">
+              <input type="checkbox" checked={propPainted} onChange={(e) => setPropPainted(e.target.checked)} /><span>Painted</span>
+            </label>
+            <button type="button" className="rt-btn ghost" disabled={propSheetBusy} onClick={paintPropSheets}
+              title="Paint all 32 props for this deck's ground with the image model: two sheets, two of the day's images">
+              {propSheetBusy ? 'Painting\u2026' : painted ? 'Paint them again' : 'Paint them for this ground'}
+            </button>
+            <span className="rt-bm-hint">
+              Click open deck to lay one; click a prop to take it in hand and drag it (Alt drags a copy). [ and ] turn it,
+              = and \u2212 size it, Delete takes it away. A prop gives its kind of cover on the squares it stands on: low cover
+              is crouched behind, tall props stop sight and light.
+            </span>
+            {propNote && <span className="rt-bm-hint" role="status">{propNote}</span>}
+          </>);
+        })()}
+
         {mode === 'marker' && (<>
           <select value={markerType} onChange={(e) => setMarkerType(e.target.value)}>
             {MARKER_TYPES.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
@@ -7338,6 +7767,7 @@ export default function BattleMap({
             }
             if (e.button === 0 && wallInHand) { strokeWall(e, true); return; }
             if (e.button === 0 && mode === 'sketch') { startStroke(fracFromEvent(e)); return; }
+            if (e.button === 0 && mode === 'prop' && tab === 'build') { pressProp(fracFromEvent(e), e.altKey); return; }
             if (e.button === 0) applyAt(posFromEvent(e), false, e.shiftKey, e.altKey, e.ctrlKey || e.metaKey);
           }}
           style={{ cursor: picHover === 'size' ? 'nwse-resize' : picHover === 'move' ? 'move'

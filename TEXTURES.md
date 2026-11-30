@@ -299,3 +299,15 @@ along every wall, deep on the north and west sides of a room and shallow on
 the south and east, because the map is lit from the top left. Walls take a
 material per ground (`WALL_LOOKS` in `src/maplook.js`); a generated or
 uploaded ground gets one read off its own floor colour.
+
+
+### No lamp in the picture
+
+A floor tile is turned and mirrored room by room, so any light painted into it
+(a bright quarter, a lit panel beside a shadowed one) lands as a bright half
+and a dark half of a room, which reads as a mistake. Light the tile evenly.
+The Flagship Deck's tile had one quarter twice as bright as the rest; it was
+evened out with a wide median of its brightness (about 60 px, so rivets and
+gutters are untouched) and each pixel scaled toward the 70th percentile of
+that. Don't run the same on a tile whose light is part of the design (the Tau
+station's skylight, the jungle's path): it washes them out.

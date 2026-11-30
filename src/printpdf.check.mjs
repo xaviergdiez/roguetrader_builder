@@ -51,3 +51,18 @@ for (const [i, e] of entries.entries()) {
 assert.deepEqual(Object.keys(PAPERS), ['a4', 'letter']);
 
 console.log('printpdf OK');
+
+/* ---- kit pages ---- */
+{
+  const { printPlan: pp, kitPage, kitArea } = await import('./printpdf.js');
+  const plan = pp({ cols: 30, rows: 20, paper: 'a4', square: 'inch' });
+  const area = kitArea(plan);
+  assert.ok(area.w > 0 && area.h > 0 && area.w <= plan.pageW && area.h <= plan.pageH);
+  const page = kitPage(plan, { bytes: new Uint8Array([1]), pxW: 10, pxH: 10 }, 'Templates 1 of 2.');
+  assert.equal(page.image.w, area.w);
+  assert.equal(page.lines.length, 3, 'the ruler');
+  assert.match(page.texts[0][3], /one square\. Templates 1 of 2\./);
+  const key = kitPage(plan, { bytes: new Uint8Array([1]), pxW: 10, pxH: 10 }, 'GM key.', { trueScale: false });
+  assert.equal(key.lines.length, 0, 'no ruler on a sheet that is not to scale');
+  console.log('printpdf kit ok');
+}

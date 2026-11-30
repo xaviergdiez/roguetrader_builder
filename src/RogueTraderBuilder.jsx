@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useMemo } from 'react';
+import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { framingStyle, panFraming, DEFAULT_FRAMING } from './framing.js';
 import { shrinkToDataUrl } from './imageshrink.js';
 import {
@@ -4857,9 +4857,31 @@ export default function RogueTraderBuilder({ me, cloud }) {
     // carrying a second, driftable copy of the stats.
     weapons: cardWeapons,
     armour: cardArmour,
+    powers: [...extras.powers, ...extras.advances.filter((a) => a.type === 'Technique' || a.type === 'Power').map((a) => a.name)],
+    psyRating,
     secret: noteStartingWith(/^Secret/i),
     favour: noteStartingWith(/^Favour/i)
-  }), [career, home, totals, ws, fateShown, build, extras, cardWeapons, cardArmour]);
+  }), [career, home, totals, ws, fateShown, build, extras, cardWeapons, cardArmour, psyRating]);
+
+  /* THE CREW, for the printed kit: each character's weapons and powers, from
+     the cards the crew published to the bridge (kept after the bridge panel
+     closes, and in this browser across visits) and this sheet's own. */
+  const [crewCards, setCrewCards] = useState(() => {
+    try { return JSON.parse(window.localStorage.getItem('rt:crewcards') || '[]') || []; } catch { return []; }
+  });
+  const takeCrew = useCallback((members) => {
+    const list = (members || []).filter((mm) => mm && !mm.npc && mm.card)
+      .map((mm) => ({ name: mm.name || 'Crew', weapons: mm.card.weapons || [], powers: mm.card.powers || [], psyRating: mm.card.psyRating || 0 }));
+    const json = JSON.stringify(list);
+    setCrewCards((prev) => (JSON.stringify(prev) === json ? prev : list));
+    try { window.localStorage.setItem('rt:crewcards', json); } catch { /* private mode */ }
+  }, []);
+  const printCrew = useMemo(() => {
+    const own = name || cardWeapons.length || crewCard.powers.length
+      ? [{ name: name || 'This character', weapons: cardWeapons, powers: crewCard.powers, psyRating }] : [];
+    const others = crewCards.filter((c) => c.name !== (name || ''));
+    return [...own, ...others];
+  }, [crewCards, name, cardWeapons, crewCard, psyRating]);
 
   useEffect(() => { if (!onDossier) setNavOpen(false); }, [onDossier]);
 
@@ -5127,6 +5149,7 @@ export default function RogueTraderBuilder({ me, cloud }) {
           onInsanity={(n) => setInsanity((v) => Math.max(0, v + n))}
           onCorruption={(n) => setCorruption((v) => Math.max(0, v + n))}
           onDynastyPf={setDynastyPf}
+          onCrew={takeCrew}
           onClose={() => setBridgeOpen(false)}
         />
       )}
@@ -5158,6 +5181,7 @@ export default function RogueTraderBuilder({ me, cloud }) {
           mapView={mapView} setMapView={setMapView}
           activeMap={activeMap} setActiveMap={setActiveMap} activeMapKey={activeMapKey}
           tableHandout={tableHandout} setTableHandout={setTableHandout} triggerProps={{ ...triggerProps, mapHandouts }}
+          printCrew={printCrew}
           loadDeck={fetchDeck}
           fadeTable={fadeTable}
           onClose={() => setGmOpen(false)}
@@ -5196,6 +5220,7 @@ export default function RogueTraderBuilder({ me, cloud }) {
               onSaveTheme={saveGroundToLibrary}
               onNeedTexture={loadGroundTexture}
               library={mapLib}
+              crew={printCrew}
               /* And a way to keep the work. This window is often the only one
                  open during a session, and until now everything built in it
                  lived on the live map with no road into the library. */
@@ -8348,7 +8373,7 @@ const QUICK_LINES = [
 function BridgePanelBase({ onLore, code, setCode, characterName, charId, shipRole,
   blueprint, homebrew = null, fleet, combat, roster, card, characteristics, charWounds,
   insanity = 0, corruption = 0, onInsanity, onCorruption,
-  onDynastyPf, onClose }) {
+  onDynastyPf, onCrew = null, onClose }) {
   const dialogRef = useRef(null);
   useEffect(() => {
     const el = dialogRef.current;
@@ -8571,6 +8596,8 @@ function BridgePanelBase({ onLore, code, setCode, characterName, charId, shipRol
   const isGmHere = Boolean(state && state.isGm);
   const ship = state && state.ship;
   const dynasty = state && state.dynasty;
+  // Hand the crew's published cards up, for the printed templates.
+  useEffect(() => { if (onCrew && dynasty) onCrew(dynasty.members || []); }, [onCrew, dynasty]);
 
   const ground = (ship && ship.combat && ship.combat.ground) || { npcs: [] };
   const playerVitals = (ship && ship.combat && ship.combat.playerVitals) || {};
@@ -10454,7 +10481,7 @@ const gunSurface = (g) => ({
   log: g.log.slice(0, 12)
 });
 
-function GmPanelBase({ onLore, fleet, setFleet, combat, setCombat, blueprint, setBlueprint = () => {}, bridgeCode,
+function GmPanelBase({ printCrew = [], onLore, fleet, setFleet, combat, setCombat, blueprint, setBlueprint = () => {}, bridgeCode,
   homebrew, setHomebrew, mapWindow, setMapWindow, sharedMapTools, mapErr, setMapErr,
   voidRoster = [], voidWindow = false, setVoidWindow = () => {},
   voidWindowErr = '', setVoidWindowErr = () => {}, voidShot = null, setVoidShot = () => {}, gun, voidLib = null, mapLib = null,
@@ -11739,6 +11766,7 @@ function GmPanelBase({ onLore, fleet, setFleet, combat, setCombat, blueprint, se
               onSaveTheme={onSaveGround}
               onNeedTexture={onNeedGroundTexture}
               library={mapLib}
+              crew={printCrew}
             />
           )}
         </>) : (
@@ -11757,6 +11785,7 @@ function GmPanelBase({ onLore, fleet, setFleet, combat, setCombat, blueprint, se
             onSaveTheme={onSaveGround}
             onNeedTexture={onNeedGroundTexture}
             library={mapLib}
+            crew={printCrew}
           />
         )}
       </>)}

@@ -133,3 +133,28 @@ export function sheetPage(plan, tile, image, deckName = '') {
     ]
   };
 }
+
+/* A page of the kit (templates, tokens, the range card, the GM's key): one
+   picture filling the printable area from the top left, and along the bottom
+   what it is and, when it is at true scale, the one-square ruler to check the
+   printer by. */
+export function kitArea(plan) {
+  return { w: plan.pageW - 2 * MARGIN_PT, h: plan.pageH - 2 * MARGIN_PT - LABEL_PT };
+}
+export function kitPage(plan, image, label, { trueScale = true } = {}) {
+  const S = plan.squarePt;
+  const area = kitArea(plan);
+  const left = MARGIN_PT, top = plan.pageH - MARGIN_PT;
+  const bottom = top - area.h;
+  const rulerY = bottom - 14;
+  const lines = trueScale
+    ? [[left, rulerY, left + S, rulerY, 1, 0], [left, rulerY - 3, left, rulerY + 3, 1, 0], [left + S, rulerY - 3, left + S, rulerY + 3, 1, 0]]
+    : [];
+  return {
+    w: plan.pageW, h: plan.pageH,
+    image: { ...image, x: left, y: bottom, w: area.w, h: area.h },
+    lines,
+    texts: [[trueScale ? left + S + 8 : left, rulerY - 3, 8,
+      `${trueScale ? '<- one square. ' : ''}${label}${trueScale ? ' Print at 100%, not "fit to page".' : ''}`]]
+  };
+}

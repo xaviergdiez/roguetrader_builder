@@ -193,6 +193,20 @@ const ZONE_STAR = {
   outer_reaches: { radius: 3, lean: 4, glow: 0.2 }
 };
 
+/* What fighting in each zone of a system does, whatever is on the chart.
+   HOUSE: Rogue Trader describes the zones (Stars of Inequity) but gives the
+   void fight no rules for them; these are the table's, to change here.
+     detection  to every ship's Detection, and to augury, anywhere on the chart */
+export const ZONE_RULES = {
+  inner_cauldron: { name: 'Inner Cauldron', detection: -10,
+    note: 'The star fills the sky: its glare and noise cost every ship -10 Detection, and augury with it.' },
+  primary_biosphere: { name: 'Primary Biosphere', detection: 0,
+    note: 'The habitable band: no rule of its own.' },
+  outer_reaches: { name: 'Outer Reaches', detection: 10,
+    note: 'Cold and dark: a warm hull stands out against nothing, so every ship has +10 Detection, and augury with it.' }
+};
+export const zoneRuleOf = (map) => (map && map.source && ZONE_RULES[map.source.zoneId]) || null;
+
 /* ------------------------------ small helpers ------------------------------ */
 
 const num = (v, dflt = 0) => (Number.isFinite(Number(v)) ? Number(v) : dflt);
@@ -870,11 +884,11 @@ function layElement(element, zoneId, cols, rows, taken, rng, ids, features, firs
 const ZONE_WEATHER = {
   radiation_bursts: {
     name: 'Radiation Bursts',
-    note: 'House: the zone is wet with hard radiation. The GM calls for Morale or Population losses on ships caught in an unshielded burst; more intense means more often.'
+    note: 'House: the zone is wet with hard radiation. Rolled for at the end of each turn; a burst costs every ship 1d5 Morale and 1d5 Population, half that with its shields up. More intense means more often.'
   },
   solar_flares: {
     name: 'Solar Flares',
-    note: 'House: the star throws out flares. The GM rules on shields and crew exposure whenever one fires; it can wipe a detection roll.'
+    note: 'House: the star throws out flares. Rolled for at the end of each turn; a flare burns every ship in the open for 1d5 hull through armour. A world between a ship and the star shades it.'
   }
 };
 
@@ -1209,6 +1223,11 @@ export function terrainOn(map, p) {
     if (f.drift) bits.push(`carried ${round1(Math.hypot(f.drift[0], f.drift[1]))} VU a turn`);
     if (f.strike) bits.push('it burns what is inside it when the turn ends');
     out.push({ id: f.id, name: f.name, detection: f.detection || 0, text: `${f.name}: ${bits.join('; ') || 'no rule'}.` });
+  }
+  const zr = zoneRuleOf(m);
+  if (zr && zr.detection) {
+    out.push({ id: 'zone', name: zr.name, detection: zr.detection,
+      text: `${zr.name}: ${zr.detection > 0 ? '+' : ''}${zr.detection} to Detection and augury everywhere on the chart.` });
   }
   for (const b of m.bodies || []) {
     if (!(b.well > b.r) || !b.pull) continue;

@@ -51,7 +51,8 @@ import { readPictureWalls, lumaOf } from './picwalls.js';
 import { printPlan, buildPdf, sheetPage, PAPERS, SQUARE_SIZES } from './printpdf.js';
 import { wallLook, thinSides, floorRooms, roomTileTransform, noiseTile, grimeStrength, deckOutline } from './maplook.js';
 import {
-  TRIGGER_WHEN, TRIGGER_DOORS, newTrigger, triggerById, triggerAt, paintTrigger, updateTrigger, rearmAll, anyArmed
+  TRIGGER_WHEN, TRIGGER_DOORS, newTrigger, triggerById, triggerAt, paintTrigger, updateTrigger, rearmAll, anyArmed,
+  TRIGGER_PRESETS, applyTriggerPreset
 } from './triggers.js';
 import { springTriggers, springNow } from './triggerfire.js';
 import { SITUATION_MODIFIERS } from './groundcombat.js';
@@ -6453,6 +6454,16 @@ export default function BattleMap({
                 <label className="rt-bm-num"><input type="checkbox" checked={!cur.once}
                   onChange={(e) => set({ once: !e.target.checked })} /><span>Every time</span></label>
                 <span className="rt-bm-hint">{cur.cells.length} square{cur.cells.length === 1 ? '' : 's'} {'\u00b7'} {cur.armed ? 'armed' : 'spent'}</span>
+              </div>
+              <div className="rt-bm-bar">
+                <label className="rt-bm-num"><span>Ready-made</span>
+                  <select value="" aria-label="Fill this trigger in from a ready-made trap"
+                    onChange={(e) => { if (e.target.value) patch({ triggers: m.triggers.map((t) => (t.id === cur.id ? applyTriggerPreset(t, e.target.value) : t)) }); }}>
+                    <option value="">{'\u2014 fill it in from \u2014'}</option>
+                    {TRIGGER_PRESETS.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+                  </select>
+                </label>
+                <span className="rt-bm-hint">Sets what it does and the roll to call; its squares stay.</span>
               </div>
               <div className="rt-bm-bar">
                 <label className="rt-bm-num"><input type="checkbox" checked={cur.reveal}

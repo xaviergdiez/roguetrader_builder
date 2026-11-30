@@ -48,16 +48,18 @@ import { drawDoor } from './doorart.js';
 import { PROP_TYPES, PROP_GROUPS, PROP_SHEETS, propTypeById, readProp, propAt, propSquares, newPropId, PROP_TURN, PROP_STEP, PROP_SCALE_MIN, PROP_SCALE_MAX } from './props.js';
 import { drawPropArt } from './propart.js';
 import { readPictureWalls, lumaOf } from './picwalls.js';
-import { printPlan, buildPdf, sheetPage, PAPERS, SQUARE_SIZES } from './printpdf.js';
+import { printPlan, buildPdf, sheetPage, kitPage, kitArea, PAPERS, SQUARE_SIZES } from './printpdf.js';
+import { standardTemplates, crewTemplates, mergeTemplates, rangeCard, tokenList, layTemplates, layTokens, scatterSpec, keyScale } from './printkit.js';
+import { drawTemplateSheet, drawRulers, drawScatter, drawTokens, drawRangeCard, drawKeyMarks, drawKeyLegend, clearSheet } from './printdraw.js';
 import { wallLook, thinSides, floorRooms, roomTileTransform, noiseTile, grimeStrength, deckOutline } from './maplook.js';
 import {
   TRIGGER_WHEN, TRIGGER_DOORS, newTrigger, triggerById, triggerAt, paintTrigger, updateTrigger, rearmAll, anyArmed,
   TRIGGER_PRESETS, applyTriggerPreset
 } from './triggers.js';
 import { springTriggers, springNow } from './triggerfire.js';
-import { SITUATION_MODIFIERS } from './groundcombat.js';
+import { SITUATION_MODIFIERS, GROUND_CONDITIONS } from './groundcombat.js';
 import { NOISE, noiseById, noisePing } from './awareness.js';
-import { GEAR } from './gear.js';
+import { GEAR, gearInfo } from './gear.js';
 import { shrinkToDataUrl, prepareTexture } from './imageshrink.js';
 import { centreCrop, cropRect, dragBy, zoomTo, scaleBounds } from './texturecrop.js';
 import { generateDeck, growDeck as buildAroundDeck, newSeed, DECK_STYLES, styleById } from './mapgen.js';
@@ -1095,6 +1097,7 @@ function useToolOption(shared, key, initial) {
 const PANEL_TOOLS = ['sketch', 'trigger', 'area'];
 
 // One empty set for every map with none, so its drawing is not redone each render.
+const NO_CREW = [];
 const NO_HANDOUTS = {};
 
 export default function BattleMap({
@@ -1118,7 +1121,12 @@ export default function BattleMap({
   /* HANDOUTS ON THE MAP (maphandouts.js): what the missions have tied to
      things on this deck, by square. Working the thing in play puts its
      handout up over the map, in whichever window the map is in. */
-  mapHandouts = NO_HANDOUTS
+  mapHandouts = NO_HANDOUTS,
+  /* THE CREW, for the printed kit: [{ name, weapons: [gear labels], powers:
+     [names], psyRating }]. Their weapons and powers with a shape get a
+     cut-out template each, and every one with a range a line on the range
+     card. */
+  crew = NO_CREW
 }) {
   const m = useMemo(() => readMap(map), [map]);
   const theme = resolveTheme(m.theme, customThemes);
@@ -5495,6 +5503,28 @@ export default function BattleMap({
   const [printPaper, setPrintPaper] = useToolOption(shared, 'printPaper', 'a4');
   const [printSquare, setPrintSquare] = useToolOption(shared, 'printSquare', 'inch');
   const [printGrid, setPrintGrid] = useToolOption(shared, 'printGrid', true);
+  // What else goes in the PDF besides the deck.
+  const [printKit, setPrintKit] = useToolOption(shared, 'printKit', { templates: true, ranges: true, tokens: true, scatter: true, key: true });
+  const kitOn = (k) => Boolean(printKit && printKit[k]);
+  const toggleKit = (k) => setPrintKit({ ...(printKit || {}), [k]: !kitOn(k) });
+
+  /* The crew's weapons and powers as overlay descriptions, the same ones the
+     overlay draws from, each tagged with whose it is. */
+  const crewItems = useMemo(() => {
+    const out = [];
+    for (const c of crew || []) {
+      for (const label of c.weapons || []) {
+        const { entry } = gearInfo(label);
+        if (!entry || !entry.stats) continue;
+        out.push({ ...weaponOverlay(entry.stats, { kind: entry.kind, name: label, perSquare: m.metresPerSquare }), name: label, who: c.name });
+      }
+      for (const p of c.powers || []) {
+        const ov = powerOverlay('psy:' + p, c.psyRating || 1, 'fettered');
+        if (ov) out.push({ ...ov, who: c.name });
+      }
+    }
+    return out;
+  }, [crew, m.metresPerSquare]);
   const [printNote, setPrintNote] = useState('');
   const [videoBusy, setVideoBusy] = useState(0);
   const printUsed = (x, y) => {
@@ -5502,6 +5532,97 @@ export default function BattleMap({
     return Boolean(m.floor[k] || m.markers[k] || m.cover[k]);
   };
   const plan = printOpen ? printPlan({ cols: m.cols, rows: m.rows, paper: printPaper, square: printSquare, used: printUsed }) : null;
+  /* THE KIT: the extra sheets, after the deck's. Each is the printable area of
+     one sheet drawn at 150 dpi, in the same orientation as the deck's sheets. */
+  const kitPages = async (doc) => {
+    const out = [];
+    const area = kitArea(plan);
+    const dpp = 150 / 72;                                  // pixels a point
+    const W = Math.round(area.w * dpp), H = Math.round(area.h * dpp);
+    const pps = plan.squarePt * dpp;
+    const across = Math.floor(area.w / plan.squarePt), down = Math.floor(area.h / plan.squarePt);
+    const mps = m.metresPerSquare || 1;
+    const sheet = async (draw, label, opts) => {
+      const c = doc.createElement('canvas');
+      c.width = W; c.height = H;
+      const g = c.getContext('2d');
+      clearSheet(g, W, H);
+      draw(g);
+      const bytes = new Uint8Array(await (await fetch(c.toDataURL('image/jpeg', 0.92))).arrayBuffer());
+      out.push({ label, page: (n, total) => kitPage(plan, { bytes, pxW: W, pxH: H }, `${label}${total > 1 ? ` (${n} of ${total})` : ''}.`, opts) });
+      await new Promise((r) => setTimeout(r, 0));
+    };
+    if (kitOn('templates')) {
+      const specs = mergeTemplates(standardTemplates({ coneDeg: coneAngle }), crewTemplates(crewItems, { coneDeg: coneAngle }));
+      const pages = layTemplates(specs, { across, down, mps });
+      for (const p of pages) await sheet((g) => drawTemplateSheet(g, p, { pps, mps, w: W, h: H }), 'Templates: cut along the black lines');
+    }
+    if (kitOn('scatter') || kitOn('templates')) {
+      await sheet((g) => {
+        if (!kitOn('scatter')) { drawRulers(g, { pps, mps, across, y0: pps * 0.4, count: Math.max(2, Math.floor((H - pps * 0.4) / (pps * 1.6))) }); return; }
+        g.fillStyle = '#111';
+        g.textBaseline = 'top';
+        g.font = `bold ${Math.round(pps * 0.26)}px Helvetica, Arial, sans-serif`;
+        g.fillText('Scatter: roll 1d10, 1 is the way it was thrown', 0, 0);
+        g.font = `${Math.round(pps * 0.17)}px Helvetica, Arial, sans-serif`;
+        g.fillText('A thrown Blast weapon that misses lands 1d5 m away. Ten equal directions (house rule).', 0, pps * 0.33);
+        const top = pps * 0.7;
+        const landscape = W >= H;
+        // The compass gets a square: the sheet's height on landscape, its width
+        // on portrait; the rulers have the rest.
+        const side = landscape ? Math.min(H - top, W * 0.55) : Math.min(W, (H - top) * 0.6);
+        const maxR = side / 2 - pps * 0.55;
+        drawScatter(g, scatterSpec(mps), { pps, cx: side / 2, cy: top + side / 2, maxR });
+        if (landscape) {
+          const x0 = side + pps * 0.4;
+          const len = Math.floor((W - x0) / pps);
+          drawRulers(g, { pps, mps, across: len, x0, y0: top + pps * 0.3, count: Math.max(1, Math.floor((H - top - pps * 0.3) / (pps * 1.6))) });
+        } else {
+          drawRulers(g, { pps, mps, across, y0: top + side + pps * 0.5, count: Math.max(1, Math.floor((H - top - side - pps * 0.5) / (pps * 1.6))) });
+        }
+      }, kitOn('scatter') ? 'Scatter compass and range rulers' : 'Range rulers');
+    }
+    if (kitOn('ranges') && crewItems.length) {
+      let rows = rangeCard(crewItems, m);
+      let guard = 0;
+      while (rows.length && guard++ < 20) {
+        let left = [];
+        const now = rows;
+        await sheet((g) => { left = drawRangeCard(g, now, { w: W, h: H, pps, mps, title: 'Range card: the crew\u2019s weapons and powers' }); }, 'Range card', { trueScale: false });
+        rows = left;
+      }
+    }
+    if (kitOn('tokens')) {
+      const pages = layTokens(tokenList(GROUND_CONDITIONS, 3), { across, down });
+      for (const p of pages) await sheet((g) => drawTokens(g, p, { pps }), 'Status tokens: cut out, one square across');
+    }
+    if (kitOn('key')) {
+      // The whole deck, small, with the GM's marks and a legend under it.
+      const legend = Math.min(H * 0.4, pps * (1.5 + 0.35 * (m.triggers || []).length));
+      const s = keyScale({ cols: m.cols, rows: m.rows, areaW: W, areaH: H - pps * 0.6, squarePt: pps, legendPt: legend });
+      const dw = Math.round(m.cols * s), dh = Math.round(m.rows * s);
+      const pic = doc.createElement('canvas');
+      pic.width = dw; pic.height = dh;
+      paint(pic.getContext('2d'), { left: 0, top: 0, width: dw, height: dh, zoom: s / px, clean: true, grid: true, paper: true });
+      await sheet((g) => {
+        g.fillStyle = '#c00';
+        g.font = `bold ${Math.round(pps * 0.3)}px Helvetica, Arial, sans-serif`;
+        g.textBaseline = 'top';
+        g.fillText(`GM ONLY: key to ${deckName || 'the deck'}`, 0, 0);
+        const y0 = pps * 0.5;
+        g.drawImage(pic, 0, y0);
+        drawKeyMarks(g, m, { s, x0: 0, y0, hazardTypes: HAZARD_TYPES, coverTypes: COVER_TYPES });
+        drawKeyLegend(g, m, { x0: 0, y0: y0 + dh + pps * 0.25, w: W, pps, hazardTypes: HAZARD_TYPES, coverTypes: COVER_TYPES,
+          whenName: (id) => ((TRIGGER_WHEN.find((x) => x.id === id) || {}).name || id) });
+      }, 'GM key (not to scale)', { trueScale: false });
+    }
+    // Number each kind of sheet within itself: "Templates (2 of 4)".
+    const totals = {};
+    for (const o of out) totals[o.label] = (totals[o.label] || 0) + 1;
+    const seen = {};
+    return out.map((o) => { seen[o.label] = (seen[o.label] || 0) + 1; return o.page(seen[o.label], totals[o.label]); });
+  };
+
   const makePdf = async () => {
     if (!plan || !plan.tiles.length) { setPrintNote('There is nothing on the deck to print.'); return; }
     const doc = (win || window).document;
@@ -5516,6 +5637,11 @@ export default function BattleMap({
       pages.push(sheetPage(plan, t, { bytes, pxW: c.width, pxH: c.height }, deckName || ''));
       await new Promise((r) => setTimeout(r, 0));     // let the page breathe between sheets
     }
+    const deckSheets = pages.length;
+    if (['templates', 'ranges', 'tokens', 'scatter', 'key'].some(kitOn)) {
+      setPrintNote('Drawing the templates, tokens and key\u2026');
+      pages.push(...await kitPages(doc));
+    }
     const view = doc.defaultView || window;
     const url = view.URL.createObjectURL(new view.Blob([buildPdf(pages, { title: deckName || 'Battle map' })], { type: 'application/pdf' }));
     const el = doc.createElement('a');
@@ -5523,7 +5649,8 @@ export default function BattleMap({
     el.href = url;
     el.click();
     view.setTimeout(() => view.URL.revokeObjectURL(url), 5000);
-    setPrintNote(`${plan.tiles.length} sheet${plan.tiles.length === 1 ? '' : 's'} of ${plan.paper}${plan.landscape ? ' landscape' : ''}. Print at 100% and check the ruler on each sheet is one square.`);
+    const extra = pages.length - deckSheets;
+    setPrintNote(`${deckSheets} map sheet${deckSheets === 1 ? '' : 's'}${extra ? ` and ${extra} more (templates, tokens, key)` : ''} of ${plan.paper}${plan.landscape ? ' landscape' : ''}. Print at 100% and check the ruler on each sheet is one square. The GM key is the last sheet: keep it from the players.`);
   };
 
   /* A VIDEO FOR A TV TABLE: the deck drawn clean and moving (rain, smoke,
@@ -6267,8 +6394,27 @@ export default function BattleMap({
             </label>
             <label className="rt-bm-num"><input type="checkbox" checked={printGrid} onChange={(e) => setPrintGrid(e.target.checked)} /><span>Grid</span></label>
             <button type="button" className="rt-btn" onClick={makePdf}>Make the PDF</button>
-            {plan && <span className="rt-bm-hint">{plan.tiles.length} sheet{plan.tiles.length === 1 ? '' : 's'}, {plan.across}\u00d7{plan.down} squares each, {plan.landscape ? 'landscape' : 'portrait'}; empty sheets left out.</span>}
+            {plan && <span className="rt-bm-hint">{plan.tiles.length} sheet{plan.tiles.length === 1 ? '' : 's'}, {plan.across}{'\u00d7'}{plan.down} squares each, {plan.landscape ? 'landscape' : 'portrait'}; empty sheets left out.</span>}
           </div>
+          <div className="rt-bm-bar">
+            <span className="rt-bm-hint">Also print:</span>
+            {[['templates', 'Templates', 'Blast 1 to 6, both flamers\u2019 cones, and every crew weapon or power with a shape, at true scale'],
+              ['ranges', 'Range card', 'Every crew weapon\u2019s range bands, in metres and in squares on this deck'],
+              ['tokens', 'Status tokens', 'On Fire, Stunned, Prone, Pinned and the rest, three of each, one square across'],
+              ['scatter', 'Scatter compass', 'A d10 direction compass with metre rings, and range rulers'],
+              ['key', 'GM key', 'The whole deck on one sheet with hazards, cover, triggers and their notes: for the GM only']].map(([k, label, tip]) => (
+              <label key={k} className="rt-bm-num" title={tip}>
+                <input type="checkbox" checked={kitOn(k)} onChange={() => toggleKit(k)} /><span>{label}</span>
+              </label>
+            ))}
+          </div>
+          {(kitOn('templates') || kitOn('ranges')) && (
+            <p className="rt-bm-hint">
+              {crewItems.length
+                ? `The crew\u2019s gear: ${(crew || []).map((c) => c.name).join(', ')}. Weapons and powers with a shape get a template; anything with a range gets a line on the range card.`
+                : 'No crew yet: the standard templates only. Join the bridge as GM (or open a character) and the crew\u2019s weapons and powers are added.'}
+            </p>
+          )}
           <div className="rt-bm-bar">
             <span className="rt-bm-hint">A looping video of the deck, moving, for a TV laid flat:</span>
             {[10, 30].map((sec) => (

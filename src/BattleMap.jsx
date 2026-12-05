@@ -57,7 +57,10 @@ import {
   TRIGGER_PRESETS, applyTriggerPreset, EVENT_PRESETS, applyEventPreset, MAX_CHOICES
 } from './triggers.js';
 import { springTriggers, springNow, chooseEvent } from './triggerfire.js';
-import { QUEST_TYPES, placeQuest, tickGoal, questDone, RELICS_MIN, RELICS_MAX, RELICS_DEFAULT } from './missions.js';
+import {
+  QUEST_TYPES, placeQuest, tickGoal, questDone, RELICS_MIN, RELICS_MAX, RELICS_DEFAULT, CUSTOM_PLACES, CUSTOM_MARKERS,
+  readCustomQuests, saveCustomQuest, dropCustomQuest, blankCustomQuest, readCustomQuest
+} from './missions.js';
 import { SITUATION_MODIFIERS, GROUND_CONDITIONS } from './groundcombat.js';
 import { NOISE, noiseById, noisePing } from './awareness.js';
 import { GEAR, gearInfo } from './gear.js';
@@ -1358,6 +1361,25 @@ export default function BattleMap({
   // A quest laid on a freshly generated deck (missions.js), and its card.
   const [genQuest, setGenQuest] = useState('');
   const [genRelics, setGenRelics] = useState(RELICS_DEFAULT);
+  /* The GM's own quests, kept in this browser, and the one being written:
+     picking a saved one copies it here to change; Save writes it back. */
+  const [myQuests, setMyQuests] = useState(() => {
+    try { return readCustomQuests(JSON.parse(window.localStorage.getItem('rt:quests') || '[]')); } catch { return []; }
+  });
+  const [ownQuest, setOwnQuest] = useState(null);
+  const [questMsg, setQuestMsg] = useState('');
+  const pickQuest = (v) => {
+    setGenQuest(v); setQuestMsg('');
+    if (v === 'new') setOwnQuest(blankCustomQuest());
+    else if (v.startsWith('cq')) setOwnQuest(myQuests.find((q) => q.id === v) || null);
+    else setOwnQuest(null);
+  };
+  const writeQuests = (next, msg) => {
+    setMyQuests(next);
+    let ok = true;
+    try { window.localStorage.setItem('rt:quests', JSON.stringify(next)); } catch { ok = false; }
+    setQuestMsg(ok ? msg : 'The browser has no room left to keep that quest.');
+  };
   const [questOpen, setQuestOpen] = useState(true);
   const [genSeed, setGenSeed] = useState('');
   // Held as text, not numbers: a half-typed "1" on the way to "120" must not
@@ -5316,7 +5338,10 @@ export default function BattleMap({
     setGenSeed(out.seed);
     // A quest, if one was asked for: what to reach and where, on the rooms
     // this layout just made. A deck too small to hide anything in gets none.
-    const q = genQuest ? placeQuest(out, { type: genQuest, seed: out.seed, relics: genRelics }) : null;
+    const q = !genQuest ? null
+      : ownQuest && (genQuest === 'new' || genQuest.startsWith('cq'))
+        ? placeQuest(out, { type: 'custom', custom: ownQuest, seed: out.seed })
+        : placeQuest(out, { type: genQuest, seed: out.seed, relics: genRelics });
     patch({
       floor: out.floor,
       doors: out.doors,
@@ -7238,8 +7263,14 @@ export default function BattleMap({
           <div className="rt-bm-bar">
             <label className="rt-bm-num" title="Something to go in for: placed on the rooms the layout makes, with the starting room, markers, contacts and triggers to match.">
               <span>Quest</span>
-              <select value={genQuest} aria-label="Quest" onChange={(e) => setGenQuest(e.target.value)}>
+              <select value={genQuest} aria-label="Quest" onChange={(e) => pickQuest(e.target.value)}>
                 {QUEST_TYPES.map((qt) => <option key={qt.id} value={qt.id}>{qt.name}</option>)}
+                {myQuests.length > 0 && (
+                  <optgroup label="My quests">
+                    {myQuests.map((q) => <option key={q.id} value={q.id}>{q.title}</option>)}
+                  </optgroup>
+                )}
+                <option value="new">{'Write my own\u2026'}</option>
               </select>
             </label>
             {genQuest === 'relics' && (
@@ -7248,7 +7279,7 @@ export default function BattleMap({
                   onChange={(e) => setGenRelics(e.target.value)} />
               </label>
             )}
-            {genQuest && (
+            {genQuest && (!ownQuest || (Object.keys(m.floor).length > 0 && buildAround)) && (
               <span className="rt-bm-hint">
                 {Object.keys(m.floor).length > 0 && buildAround
                   ? 'A quest needs a new layout: untick Build around to lay one.'
@@ -7256,6 +7287,93 @@ export default function BattleMap({
               </span>
             )}
           </div>
+          {ownQuest && (() => {
+            // The GM's own quest, being written. Generate lays it as it
+            // stands; Save keeps it for next time.
+            const q = ownQuest;
+            const set = (p) => setOwnQuest({ ...q, ...p });
+            const saved = myQuests.some((x) => x.id === q.id);
+            return (
+              <div className="rt-bm-ownquest" role="group" aria-label="My own quest">
+                <div className="rt-bm-bar">
+                  <label className="rt-bm-num"><span>Title</span>
+                    <input className="rt-field" value={q.title} maxLength={60} aria-label="Quest title"
+                      onChange={(e) => set({ title: e.target.value })} /></label>
+                </div>
+                <span className="rt-bm-ownquest-h">Read out to the party</span>
+                <textarea className="rt-ta" rows={2} value={q.brief} maxLength={400} aria-label="Read out to the party"
+                  placeholder="Read out to the party: what they are here to do." onChange={(e) => set({ brief: e.target.value })} />
+                <span className="rt-bm-ownquest-h">For you</span>
+                <textarea className="rt-ta" rows={2} value={q.gm} maxLength={600} aria-label="Note for the GM"
+                  placeholder="For you: what is really going on." onChange={(e) => set({ gm: e.target.value })} />
+                <span className="rt-bm-ownquest-h">Goals, one a line</span>
+                <textarea className="rt-ta" rows={3} value={(q.goalsText != null ? q.goalsText : q.goals.join('\n'))} aria-label="Goals, one a line"
+                  placeholder="Goals, one a line (blank: made from the objective)"
+                  onChange={(e) => set({ goalsText: e.target.value, goals: e.target.value.split('\n').map((g) => g.trim()).filter(Boolean).slice(0, 8) })} />
+                <div className="rt-bm-bar">
+                  <label className="rt-bm-num"><span>Objective</span>
+                    <select value={q.place} aria-label="Where the objective goes" onChange={(e) => set({ place: e.target.value })}>
+                      {CUSTOM_PLACES.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+                    </select></label>
+                  {q.place === 'spread' && (
+                    <label className="rt-bm-num"><span>How many</span>
+                      <input type="number" min={RELICS_MIN} max={RELICS_MAX} value={q.count} aria-label="How many objectives"
+                        onChange={(e) => set({ count: e.target.value })} /></label>
+                  )}
+                  {q.place !== 'none' && (<>
+                    <label className="rt-bm-num"><span>Marked as</span>
+                      <select value={q.marker} aria-label="Objective marker" onChange={(e) => set({ marker: e.target.value })}>
+                        {CUSTOM_MARKERS.map((id) => <option key={id} value={id}>{markerTypeById(id).name}</option>)}
+                      </select></label>
+                    <label className="rt-bm-num"><span>Label</span>
+                      <input className="rt-field" value={q.label} maxLength={30} aria-label="Objective label"
+                        onChange={(e) => set({ label: e.target.value })} /></label>
+                  </>)}
+                </div>
+                {q.place !== 'none' && (<>
+                  <div className="rt-bm-bar">
+                    <label className="rt-bm-num"><span>Guarded by</span>
+                      <input className="rt-field" value={q.guard} maxLength={60} aria-label="Guard"
+                        placeholder="nobody" onChange={(e) => set({ guard: e.target.value })} /></label>
+                    <label className="rt-bm-num"><span>Trap goes off</span>
+                      <select value={q.when} aria-label="When the trap goes off" onChange={(e) => set({ when: e.target.value })}>
+                        <option value="seen">When they first see the room</option>
+                        <option value="entered">When they step in</option>
+                      </select></label>
+                  </div>
+                  <span className="rt-bm-ownquest-h">Trap or surprise in the objective&apos;s room</span>
+                  <textarea className="rt-ta" rows={2} value={q.trap} maxLength={600} aria-label="Trap note"
+                    placeholder="A trap or a surprise in the objective's room (blank: none). What happens and what they roll."
+                    onChange={(e) => set({ trap: e.target.value })} />
+                </>)}
+                <div className="rt-bm-bar">
+                  <button type="button" className="rt-btn" disabled={!q.title.trim()}
+                    onClick={() => {
+                      const r = readCustomQuest(q);
+                      if (!r) return;
+                      writeQuests(saveCustomQuest(myQuests, r), saved ? `Saved over \u201c${r.title}\u201d.` : `\u201c${r.title}\u201d is saved under My quests.`);
+                      setOwnQuest(r); setGenQuest(r.id);
+                    }}>{saved ? 'Save changes' : 'Save quest'}</button>
+                  {saved && (
+                    <button type="button" className="rt-btn ghost" onClick={() => {
+                      const r = readCustomQuest({ ...q, id: undefined, title: `${q.title} (copy)`.slice(0, 60) });
+                      writeQuests(saveCustomQuest(myQuests, r), `Saved a copy: \u201c${r.title}\u201d.`);
+                      setOwnQuest(r); setGenQuest(r.id);
+                    }}>Save as a copy</button>
+                  )}
+                  {saved && (
+                    <button type="button" className="rt-btn ghost" onClick={async () => {
+                      if (!await confirmInMap({ title: 'Delete this quest?', body: `\u201c${q.title}\u201d goes from My quests. A deck it was laid on keeps it.`, yes: 'Delete it' })) return;
+                      writeQuests(dropCustomQuest(myQuests, q.id), `Deleted \u201c${q.title}\u201d.`);
+                      pickQuest('');
+                    }}>Delete</button>
+                  )}
+                  <span className="rt-bm-hint">Generate deck lays it as written here, saved or not.</span>
+                </div>
+                {questMsg ? <p className="rt-bm-hint" role="status">{questMsg}</p> : null}
+              </div>
+            );
+          })()}
 
           {/* Growing a built deck, rather than laying out a new one. Here
               because "make it bigger" and "make me one" are the same

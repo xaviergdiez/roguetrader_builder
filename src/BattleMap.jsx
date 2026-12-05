@@ -1099,6 +1099,28 @@ const PANEL_TOOLS = ['sketch', 'trigger', 'area'];
 
 // One empty set for every map with none, so its drawing is not redone each render.
 const NO_CREW = [];
+const KIT_KINDS = ['standard', 'crew', 'ranges', 'tokens', 'scatter', 'key'];
+const REUSABLE_KIT = ['standard', 'tokens', 'scatter'];
+const KIT_DEFAULT = { standard: true, crew: true, ranges: true, tokens: true, scatter: true, key: true };
+function readKitChoice() {
+  try {
+    const v = JSON.parse(window.localStorage.getItem('rt:printkit') || 'null');
+    if (v && typeof v === 'object') {
+      // The first version had one box for all templates.
+      if ('templates' in v && !('standard' in v)) { v.standard = v.templates; v.crew = v.templates; }
+      const out = {};
+      for (const k of KIT_KINDS) out[k] = k in v ? Boolean(v[k]) : KIT_DEFAULT[k];
+      return out;
+    }
+  } catch { /* no storage */ }
+  return { ...KIT_DEFAULT };
+}
+function saveKitChoice(v) {
+  try { window.localStorage.setItem('rt:printkit', JSON.stringify(v)); } catch { /* private mode */ }
+}
+function readKitDone() {
+  try { return JSON.parse(window.localStorage.getItem('rt:printkit:done') || '{}') || {}; } catch { return {}; }
+}
 const NO_HANDOUTS = {};
 
 export default function BattleMap({
@@ -5530,9 +5552,30 @@ export default function BattleMap({
   const [printSquare, setPrintSquare] = useToolOption(shared, 'printSquare', 'inch');
   const [printGrid, setPrintGrid] = useToolOption(shared, 'printGrid', true);
   // What else goes in the PDF besides the deck.
-  const [printKit, setPrintKit] = useToolOption(shared, 'printKit', { templates: true, ranges: true, tokens: true, scatter: true, key: true });
+  /* The extras are optional, and the GM's ticks are remembered in this
+     browser. The ones that are the same for every deck (the standard
+     templates, the tokens, the scatter compass) are also remembered as
+     PRINTED, at the scale they were printed at, and unticked once they have
+     been: a GM who cut them out for last week's deck does not need them again.
+     The crew's templates and range card follow the crew, and the GM key is
+     this deck's own, so those stay as ticked. */
+  const [printKit, setPrintKitRaw] = useToolOption(shared, 'printKit', readKitChoice());
+  const setPrintKit = (next) => { setPrintKitRaw(next); saveKitChoice(next); };
   const kitOn = (k) => Boolean(printKit && printKit[k]);
   const toggleKit = (k) => setPrintKit({ ...(printKit || {}), [k]: !kitOn(k) });
+  const [kitDone, setKitDone] = useState(readKitDone);
+  // What makes a printed kit the same as the one that would print now.
+  const kitScale = (k) => {
+    if (k === 'tokens') return `${printSquare}`;
+    if (k === 'scatter') return `${printSquare}|${m.metresPerSquare}`;
+    if (k === 'standard') return `${printSquare}|${m.metresPerSquare}|${coneAngle}`;
+    return '';
+  };
+  const printedAt = (k) => {
+    const d = kitDone[k];
+    if (!d) return null;
+    return { ...d, same: d.scale === kitScale(k) };
+  };
 
   /* The crew's weapons and powers as overlay descriptions, the same ones the
      overlay draws from, each tagged with whose it is. */
@@ -5578,14 +5621,20 @@ export default function BattleMap({
       out.push({ label, page: (n, total) => kitPage(plan, { bytes, pxW: W, pxH: H }, `${label}${total > 1 ? ` (${n} of ${total})` : ''}.`, opts) });
       await new Promise((r) => setTimeout(r, 0));
     };
-    if (kitOn('templates')) {
-      const specs = mergeTemplates(standardTemplates({ coneDeg: coneAngle }), crewTemplates(crewItems, { coneDeg: coneAngle }));
+    if (kitOn('standard') || kitOn('crew')) {
+      const crewT = kitOn('crew') ? crewTemplates(crewItems, { coneDeg: coneAngle }) : [];
+      // With the standard set, a crew weapon of the same shape is noted on it;
+      // without it, the crew's are printed on their own, less any the GM
+      // already has from printing the standard set at this scale.
+      const std = standardTemplates({ coneDeg: coneAngle });
+      const haveStd = printedAt('standard') && printedAt('standard').same;
+      const specs = kitOn('standard') ? mergeTemplates(std, crewT)
+        : haveStd ? mergeTemplates(std, crewT).filter((t) => !std.some((x) => x.id === t.id)) : crewT;
       const pages = layTemplates(specs, { across, down, mps });
       for (const p of pages) await sheet((g) => drawTemplateSheet(g, p, { pps, mps, w: W, h: H }), 'Templates: cut along the black lines');
     }
-    if (kitOn('scatter') || kitOn('templates')) {
+    if (kitOn('scatter')) {
       await sheet((g) => {
-        if (!kitOn('scatter')) { drawRulers(g, { pps, mps, across, y0: pps * 0.4, count: Math.max(2, Math.floor((H - pps * 0.4) / (pps * 1.6))) }); return; }
         g.fillStyle = '#111';
         g.textBaseline = 'top';
         g.font = `bold ${Math.round(pps * 0.26)}px Helvetica, Arial, sans-serif`;
@@ -5606,7 +5655,7 @@ export default function BattleMap({
         } else {
           drawRulers(g, { pps, mps, across, y0: top + side + pps * 0.5, count: Math.max(1, Math.floor((H - top - side - pps * 0.5) / (pps * 1.6))) });
         }
-      }, kitOn('scatter') ? 'Scatter compass and range rulers' : 'Range rulers');
+      }, 'Scatter compass and range rulers');
     }
     if (kitOn('ranges') && crewItems.length) {
       let rows = rangeCard(crewItems, m);
@@ -5649,13 +5698,14 @@ export default function BattleMap({
     return out.map((o) => { seen[o.label] = (seen[o.label] || 0) + 1; return o.page(seen[o.label], totals[o.label]); });
   };
 
-  const makePdf = async () => {
-    if (!plan || !plan.tiles.length) { setPrintNote('There is nothing on the deck to print.'); return; }
+  const makePdf = async (extrasOnly = false) => {
+    if (!plan || (!extrasOnly && !plan.tiles.length)) { setPrintNote('There is nothing on the deck to print.'); return; }
+    if (extrasOnly && !KIT_KINDS.some(kitOn)) { setPrintNote('Tick at least one of the extras to print.'); return; }
     const doc = (win || window).document;
     const pps = Math.round((150 * plan.squarePt) / 72);
     const pages = [];
-    setPrintNote(`Drawing ${plan.tiles.length} sheet${plan.tiles.length === 1 ? '' : 's'}\u2026`);
-    for (const t of plan.tiles) {
+    if (!extrasOnly) setPrintNote(`Drawing ${plan.tiles.length} sheet${plan.tiles.length === 1 ? '' : 's'}\u2026`);
+    for (const t of extrasOnly ? [] : plan.tiles) {
       const c = doc.createElement('canvas');
       c.width = t.w * pps; c.height = t.h * pps;
       paint(c.getContext('2d'), { left: t.x * pps, top: t.y * pps, width: c.width, height: c.height, zoom: pps / px, clean: true, grid: printGrid, paper: true });
@@ -5664,19 +5714,33 @@ export default function BattleMap({
       await new Promise((r) => setTimeout(r, 0));     // let the page breathe between sheets
     }
     const deckSheets = pages.length;
-    if (['templates', 'ranges', 'tokens', 'scatter', 'key'].some(kitOn)) {
-      setPrintNote('Drawing the templates, tokens and key\u2026');
+    if (KIT_KINDS.some(kitOn)) {
+      setPrintNote('Drawing the extras\u2026');
       pages.push(...await kitPages(doc));
     }
+    if (!pages.length) { setPrintNote('Nothing to print: the crew has no weapons or powers on the bridge yet.'); return; }
     const view = doc.defaultView || window;
     const url = view.URL.createObjectURL(new view.Blob([buildPdf(pages, { title: deckName || 'Battle map' })], { type: 'application/pdf' }));
     const el = doc.createElement('a');
-    el.download = `boarding-map-${m.theme}.pdf`;
+    el.download = extrasOnly ? `boarding-kit-${plan.paper.toLowerCase()}.pdf` : `boarding-map-${m.theme}.pdf`;
     el.href = url;
     el.click();
     view.setTimeout(() => view.URL.revokeObjectURL(url), 5000);
     const extra = pages.length - deckSheets;
-    setPrintNote(`${deckSheets} map sheet${deckSheets === 1 ? '' : 's'}${extra ? ` and ${extra} more (templates, tokens, key)` : ''} of ${plan.paper}${plan.landscape ? ' landscape' : ''}. Print at 100% and check the ruler on each sheet is one square. The GM key is the last sheet: keep it from the players.`);
+    // Remember the reusable extras as printed, at this scale, and untick them
+    // for next time.
+    const printed = REUSABLE_KIT.filter(kitOn);
+    if (printed.length) {
+      const at = new Date().toISOString();
+      const done = { ...kitDone };
+      for (const k of printed) done[k] = { at, scale: kitScale(k), square: printSquare };
+      setKitDone(done);
+      try { window.localStorage.setItem('rt:printkit:done', JSON.stringify(done)); } catch { /* private mode */ }
+      const next = { ...(printKit || {}) };
+      for (const k of printed) next[k] = false;
+      setPrintKit(next);
+    }
+    setPrintNote(`${deckSheets ? `${deckSheets} map sheet${deckSheets === 1 ? '' : 's'}` : ''}${deckSheets && extra ? ' and ' : ''}${extra ? `${extra} sheet${extra === 1 ? '' : 's'} of extras` : ''} on ${plan.paper}${plan.landscape ? ' landscape' : ''}. Print at 100% and check the ruler on each sheet is one square.${kitOn('key') ? ' The GM key is the last sheet: keep it from the players.' : ''}${printed.length ? ' The standard templates, tokens and compass you printed are unticked for next time.' : ''}`);
   };
 
   /* A VIDEO FOR A TV TABLE: the deck drawn clean and moving (rain, smoke,
@@ -6419,26 +6483,47 @@ export default function BattleMap({
               </select>
             </label>
             <label className="rt-bm-num"><input type="checkbox" checked={printGrid} onChange={(e) => setPrintGrid(e.target.checked)} /><span>Grid</span></label>
-            <button type="button" className="rt-btn" onClick={makePdf}>Make the PDF</button>
+            <button type="button" className="rt-btn" onClick={() => makePdf(false)}
+              title="The map sheets, and whichever extras are ticked">Make the PDF</button>
             {plan && <span className="rt-bm-hint">{plan.tiles.length} sheet{plan.tiles.length === 1 ? '' : 's'}, {plan.across}{'\u00d7'}{plan.down} squares each, {plan.landscape ? 'landscape' : 'portrait'}; empty sheets left out.</span>}
           </div>
           <div className="rt-bm-bar">
-            <span className="rt-bm-hint">Also print:</span>
-            {[['templates', 'Templates', 'Blast 1 to 6, both flamers\u2019 cones, and every crew weapon or power with a shape, at true scale'],
+            <span className="rt-bm-hint">Extras, all optional:</span>
+            {[['standard', 'Standard templates', 'Blast 1 to 6 and both flamers\u2019 cones, at true scale: the same for every deck at this scale'],
+              ['crew', 'Crew templates', 'Every crew weapon or power with a shape: blasts, flame and psychic cones, bursts and lines'],
               ['ranges', 'Range card', 'Every crew weapon\u2019s range bands, in metres and in squares on this deck'],
               ['tokens', 'Status tokens', 'On Fire, Stunned, Prone, Pinned and the rest, three of each, one square across'],
               ['scatter', 'Scatter compass', 'A d10 direction compass with metre rings, and range rulers'],
-              ['key', 'GM key', 'The whole deck on one sheet with hazards, cover, triggers and their notes: for the GM only']].map(([k, label, tip]) => (
-              <label key={k} className="rt-bm-num" title={tip}>
-                <input type="checkbox" checked={kitOn(k)} onChange={() => toggleKit(k)} /><span>{label}</span>
-              </label>
-            ))}
+              ['key', 'GM key', 'This deck on one sheet with hazards, cover, triggers and their notes: for the GM only']].map(([k, label, tip]) => {
+              const done = REUSABLE_KIT.includes(k) ? printedAt(k) : null;
+              return (
+                <label key={k} className="rt-bm-num" title={tip}>
+                  <input type="checkbox" checked={kitOn(k)} onChange={() => toggleKit(k)} />
+                  <span>{label}{done ? (done.same ? ' \u00b7 printed' : ' \u00b7 printed at another scale') : ''}</span>
+                </label>
+              );
+            })}
+            <button type="button" className="rt-btn ghost" onClick={() => makePdf(true)}
+              title="Only the ticked extras, without the map sheets">Print the extras only</button>
           </div>
-          {(kitOn('templates') || kitOn('ranges')) && (
+          {REUSABLE_KIT.some((k) => printedAt(k)) && (
+            <p className="rt-bm-hint">
+              {(() => {
+                const list = REUSABLE_KIT.filter((k) => printedAt(k)).map((k) => {
+                  const d = printedAt(k);
+                  const name = { standard: 'standard templates', tokens: 'status tokens', scatter: 'scatter compass' }[k];
+                  const when = new Date(d.at).toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
+                  return `${name} on ${when}${d.same ? '' : ` (at ${(SQUARE_SIZES[d.square] || {}).name || 'another size'} or another scale, so tick it again for this one)`}`;
+                });
+                return `Already printed: ${list.join('; ')}. Tick any to print again.`;
+              })()}
+            </p>
+          )}
+          {(kitOn('crew') || kitOn('ranges')) && (
             <p className="rt-bm-hint">
               {crewItems.length
                 ? `The crew\u2019s gear: ${(crew || []).map((c) => c.name).join(', ')}. Weapons and powers with a shape get a template; anything with a range gets a line on the range card.`
-                : 'No crew yet: the standard templates only. Join the bridge as GM (or open a character) and the crew\u2019s weapons and powers are added.'}
+                : 'No crew yet, so no crew templates or range card. Join the bridge as GM (or open a character) and the crew\u2019s weapons and powers are added.'}
             </p>
           )}
           <div className="rt-bm-bar">

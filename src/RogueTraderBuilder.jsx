@@ -115,6 +115,7 @@ import {
   THREAT_TIERS, ORIGINS
   , orderById, BREAK_TRIGGERS, breakTest
 } from './npcgen.js';
+import { moraleDue, moraleTest, moraleLine, moraleGmLine, moraleReasonById } from './morale.js';
 import { rollSystem, describeSystem, describePlanet } from './stargen.js';
 import {
   combatForBridge, buildScene as buildVoidScene, placeShips as placeVoidShips, pruneShips as pruneVoidShips,
@@ -2029,10 +2030,17 @@ const CSS = `
 .rt-scene.live{box-shadow:inset 3px 0 0 var(--gold-lit);padding-left:8px;}
 .rt-scene .rt-field{flex:1;min-width:160px;}
 .rt-scene-note{width:100%;margin:4px 0;}
+.rt-morale{margin:6px 0 10px;padding:6px 10px;border-left:3px solid #e67e22;background:rgba(230,126,34,.08);}
+.rt-bm-quest{margin:8px 0;padding:10px 14px;border:1px solid rgba(241,196,15,.55);background:rgba(40,32,8,.85);border-radius:6px;}
+.rt-bm-quest h4{margin:0;color:#f1c40f;}
+.rt-bm-quest-brief{margin:6px 0;font-size:14px;font-style:italic;}
+.rt-bm-quest-goals{list-style:none;margin:6px 0;padding:0;display:flex;flex-wrap:wrap;gap:4px 14px;}
 .rt-bm-sprung{margin:8px 0;padding:10px 14px;border:1px solid rgba(200,140,255,.6);background:rgba(40,16,60,.85);
   color:#eadcff;box-shadow:0 0 0 1px rgba(168,85,247,.25) inset;}
 .rt-bm-sprung p{margin:0 0 6px;font-size:14px;}
 .rt-bm-sprung strong{color:#d8b4fe;}
+.rt-bm-scene{margin:4px 0 8px;font-size:15px;font-style:italic;color:#f3e8ff;}
+.rt-bm-choices{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 8px;}
 .rt-ho-close{position:absolute;top:14px;right:18px;width:40px;height:40px;border:1px solid rgba(255,255,255,.25);
   background:rgba(0,0,0,.5);color:#ddd;font-size:22px;cursor:pointer;}
 .rt-advlist{list-style:none;margin:0;padding:0;}
@@ -3506,8 +3514,15 @@ export default function RogueTraderBuilder({ me, cloud }) {
   };
   const triggerCues = getAmbienceBoard().cues.map((c) => ({ id: c.id, name: c.name }));
   const triggerHandouts = readHandouts(homebrew && homebrew.handouts).map((h) => ({ id: h.id, name: handoutLabel(h) }));
+  // The party's answer to an event card, taken on the map: the card turns
+  // into its outcome, and the outcome goes on the record.
+  const onChoice = (f, told) => {
+    if (!told) return;
+    setSprung((prev) => (prev || []).map((x) => (x.id === f.id ? told : x)));
+    gun.say({ kind: 'event', text: `${told.name}.${told.note ? ' ' + told.note : ''}` });
+  };
   const triggerProps = {
-    cues: triggerCues, handouts: triggerHandouts, onTriggers, sprung, onDismissSprung: () => setSprung(null)
+    cues: triggerCues, handouts: triggerHandouts, onTriggers, sprung, onDismissSprung: () => setSprung(null), onChoice
   };
   /* THE CURTAIN (Curtain.jsx): black down over the table's screens while a
      scene is changed under them, then up again. With no table screen open
@@ -9305,6 +9320,37 @@ function BridgePanelBase({ onLore, code, setCode, characterName, charId, shipRol
                 </div>
               )}
 
+              {isGmHere && (() => {
+                // MORALE (morale.js, a house rule): who has had enough. A
+                // prompt, not a verdict: one tap rolls it, and the log says
+                // only whether it held.
+                const due = moraleDue(ground.npcs);
+                if (!due.length) return null;
+                const rollOne = (dd) => {
+                  const n = ground.npcs.find((x) => x.id === dd.npcId);
+                  const t = n && moraleTest({ npc: n, reason: dd.reason, roll: d(100) });
+                  if (!t) return Promise.resolve();
+                  return groundEvent({ id: 'npc_morale', npcId: n.id, reason: dd.reason, broke: t.broke, text: moraleLine(n, t) },
+                    `${n.name}: ${moraleGmLine(t)}`);
+                };
+                return (
+                  <div className="rt-morale" role="region" aria-label="Morale tests due">
+                    <div className="rt-conds-h">Nerve {'\u00B7'} {due.length} due a morale test</div>
+                    <ul className="rt-list">
+                      {due.map((dd) => (
+                        <li key={dd.npcId + dd.reason} className="rt-entry">
+                          <span className="rt-entry-t">{dd.name}</span>
+                          <span className="rt-entry-c">{moraleReasonById(dd.reason).note}</span>
+                          <button type="button" className="rt-opt" disabled={busy}
+                            title="Willpower, -10 for losses, -10 more for a Coward. A fail: Fleeing."
+                            onClick={() => rollOne(dd)}>Roll morale</button>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                );
+              })()}
+
               <div className="rt-conds-h">Hostiles {'\u00B7'} {ground.npcs.length} on the board</div>
               {ground.npcs.length === 0 ? (
                 <p className="rt-vox-hint">Nothing spawned yet.</p>
@@ -10821,7 +10867,10 @@ function GmPanelBase({ printCrew = [], onLore, fleet, setFleet, combat, setComba
       {(mapWindow || gmTab !== 'map') && triggerProps.sprung && triggerProps.sprung.length > 0 && (
         <div className="rt-bm-sprung" role="status">
           {triggerProps.sprung.map((f) => (
-            <p key={f.id}><strong>{f.name || 'A trigger'} went off.</strong>{f.note ? ' ' + f.note : ''}</p>
+            <p key={f.id}><strong>{f.name || 'A trigger'}{f.chosen ? '.' : ' went off.'}</strong>
+              {f.scene ? <em> {f.scene}</em> : null}
+              {f.note && !f.choices ? ' ' + f.note : ''}
+              {f.choices ? ` Their choice: ${f.choices.map((c) => c.label).join(' / ')}. Take it on the map.` : ''}</p>
           ))}
           <button type="button" className="rt-btn ghost" onClick={triggerProps.onDismissSprung}>Dismiss</button>
         </div>

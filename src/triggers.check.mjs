@@ -139,3 +139,51 @@ const base = {
 }
 
 console.log('triggers OK');
+
+/* ---- event cards ---- */
+{
+  const { EVENT_PRESETS, applyEventPreset, readChoice, choiceActs, MAX_CHOICES } = await import('./triggers.js');
+  const { chooseEvent } = await import('./triggerfire.js');
+  assert.ok(EVENT_PRESETS.length >= 5);
+  for (const p of EVENT_PRESETS) {
+    assert.ok(p.scene && p.choices.length >= 2 && p.choices.length <= MAX_CHOICES, `${p.id} asks something`);
+    for (const c of p.choices) assert.ok(readChoice(c).outcome, `${p.id}: ${c.label} leads somewhere`);
+  }
+  assert.equal(readChoice(null), null);
+  assert.equal(readChoice({ label: '' }).label, 'Choice', 'a label being retyped keeps its choice');
+  assert.equal(readChoice({ label: 'x', doors: 'explode', light: 'Bad!' }).doors, '');
+  assert.equal(choiceActs(readChoice({ label: 'x' })), false);
+  assert.equal(choiceActs(readChoice({ label: 'x', doors: 'open' })), true);
+  const t0 = newTrigger(1);
+  const t = applyEventPreset({ ...t0, cells: ['2,2'] }, 'flickering_cogitator');
+  assert.equal(t.choices.length, 3);
+  assert.deepEqual(t.cells, ['2,2']);
+  assert.equal(t.when, 'entered');
+  assert.ok(readTrigger({ ...t, choices: Array(9).fill({ label: 'c' }) }).choices.length === MAX_CHOICES);
+  assert.equal(readTrigger({ ...t, scene: 's'.repeat(900) }).scene.length, 500);
+
+  // A room with a door, a hidden contact; the event goes off when the party steps in.
+  const floor = {};
+  for (let x = 1; x <= 6; x++) for (let y = 1; y <= 3; y++) floor[cellKey(x, y)] = true;
+  floor[cellKey(7, 2)] = true; floor[cellKey(8, 2)] = true;
+  const ev = applyEventPreset({ ...newTrigger(1), cells: [cellKey(2, 2)] }, 'sealed_reliquary');
+  const map = readMap({ cols: 12, rows: 6, floor, doors: { [cellKey(7, 2)]: { kind: 'door', state: 'open' } },
+    contacts: { [cellKey(5, 2)]: { name: 'Thing', state: 'hidden' } }, triggers: [ev], fog: true, explored: {}, viewpoint: { x: 8, y: 2 } });
+  const s = springTriggers(map, { ...map, viewpoint: { x: 2, y: 2 } });
+  assert.equal(s.fired.length, 1);
+  const f = s.fired[0];
+  assert.ok(f.scene && f.choices.length === 3 && f.cells.length, 'an event card is told with its scene and choices');
+  assert.equal(s.map.contacts[cellKey(5, 2)].state, 'hidden', 'going off, an event does nothing but ask');
+  // Forcing it open brings out what waits there.
+  const forced = chooseEvent(s.map, f, 0);
+  assert.equal(forced.map.contacts[cellKey(5, 2)].state, 'seen');
+  assert.equal(forced.told.chosen, true);
+  assert.match(forced.told.name, /Force it open/);
+  // Leaving it changes nothing.
+  const left = chooseEvent(s.map, f, 2);
+  assert.equal(left.map.contacts[cellKey(5, 2)].state, 'hidden');
+  assert.equal(chooseEvent(s.map, f, 9).told, null);
+  // A plain trigger is told as before, with no choices.
+  const plain = springNow(map, readTrigger({ ...newTrigger(2), cells: [cellKey(2, 2)] }));
+  assert.equal(plain.fired[0].choices, undefined);
+}

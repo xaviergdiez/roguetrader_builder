@@ -54,9 +54,10 @@ import { drawTemplateSheet, drawRulers, drawScatter, drawTokens, drawRangeCard, 
 import { wallLook, thinSides, floorRooms, roomTileTransform, noiseTile, grimeStrength, deckOutline } from './maplook.js';
 import {
   TRIGGER_WHEN, TRIGGER_DOORS, newTrigger, triggerById, triggerAt, paintTrigger, updateTrigger, rearmAll, anyArmed,
-  TRIGGER_PRESETS, applyTriggerPreset
+  TRIGGER_PRESETS, applyTriggerPreset, EVENT_PRESETS, applyEventPreset, MAX_CHOICES
 } from './triggers.js';
-import { springTriggers, springNow } from './triggerfire.js';
+import { springTriggers, springNow, chooseEvent } from './triggerfire.js';
+import { QUEST_TYPES, placeQuest, tickGoal, questDone, RELICS_MIN, RELICS_MAX, RELICS_DEFAULT } from './missions.js';
 import { SITUATION_MODIFIERS, GROUND_CONDITIONS } from './groundcombat.js';
 import { NOISE, noiseById, noisePing } from './awareness.js';
 import { GEAR, gearInfo } from './gear.js';
@@ -1117,7 +1118,7 @@ export default function BattleMap({
      off, as { id, name }, for its pickers; what to do when triggers go off
      (play the sound, put up the handout, tell the GM); and what went off
      last, held by the owner so every copy of the map shows the same note. */
-  cues = [], handouts = [], onTriggers = null, sprung = null, onDismissSprung = null,
+  cues = [], handouts = [], onTriggers = null, sprung = null, onDismissSprung = null, onChoice = null,
   /* HANDOUTS ON THE MAP (maphandouts.js): what the missions have tied to
      things on this deck, by square. Working the thing in play puts its
      handout up over the map, in whichever window the map is in. */
@@ -1332,6 +1333,10 @@ export default function BattleMap({
   // only record of the deck.
   const [deckOpen, setDeckOpen] = useState(false);
   const [genStyle, setGenStyle] = useState(DECK_STYLES[0].id);
+  // A quest laid on a freshly generated deck (missions.js), and its card.
+  const [genQuest, setGenQuest] = useState('');
+  const [genRelics, setGenRelics] = useState(RELICS_DEFAULT);
+  const [questOpen, setQuestOpen] = useState(true);
   const [genSeed, setGenSeed] = useState('');
   // Held as text, not numbers: a half-typed "1" on the way to "120" must not
   // be read as a grid of one and clamp the box out from under the typing.
@@ -1570,6 +1575,17 @@ export default function BattleMap({
     gestureRef.current = false;
     onChange(s.map);
     if (onTriggers) onTriggers(s.fired);
+  };
+
+  // The party's answer to an event card: its effects on the trigger's room as
+  // one undoable step, and the card told what was chosen.
+  const chooseByHand = (f, i) => {
+    if (!onChange || !f) return;
+    const r = chooseEvent(m, f, i);
+    remember(m);
+    gestureRef.current = false;
+    onChange(r.map);
+    if (onChoice) onChoice(f, r.told);
   };
 
   // Refs rather than closures: the key handler is bound once, and the
@@ -5276,16 +5292,26 @@ export default function BattleMap({
     })) return;
     const out = generateDeck({ cols: m.cols, rows: m.rows, style: genStyle, seed });
     setGenSeed(out.seed);
+    // A quest, if one was asked for: what to reach and where, on the rooms
+    // this layout just made. A deck too small to hide anything in gets none.
+    const q = genQuest ? placeQuest(out, { type: genQuest, seed: out.seed, relics: genRelics }) : null;
     patch({
       floor: out.floor,
       doors: out.doors,
       // Everything that was placed ON the old deck refers to squares that no
       // longer exist. Left behind, a crate sits in the void and a contact
-      // pings from inside a wall.
-      cover: {}, props: [], hazards: {}, markers: {}, contacts: {},
-      explored: {}, viewpoint: null,
+      // pings from inside a wall, and a trap waits on squares that are wall.
+      cover: {}, props: [], hazards: {}, markers: {}, contacts: {}, triggers: [],
+      explored: {}, viewpoint: null, quest: null,
+      ...(q ? { markers: q.markers, contacts: q.contacts, triggers: q.triggers, start: q.start, quest: q.quest } : {}),
       ...(genStyle === 'caverns' ? { outline: 'organic' } : m.outline === 'organic' ? { outline: 'square' } : {})
     });
+    if (q) setQuestOpen(true);
+    setDeckMsg(genQuest && !q
+      ? 'This layout came out with too few rooms for a quest. Try another seed or a bigger grid.'
+      : q ? `${q.quest.title}: the starting room, ${Object.keys(q.markers).length} marker${Object.keys(q.markers).length === 1 ? '' : 's'}, `
+        + `${Object.keys(q.contacts).length} contact${Object.keys(q.contacts).length === 1 ? '' : 's'} and ${q.triggers.length} trigger${q.triggers.length === 1 ? '' : 's'} are laid. The briefing is in the Quest card.`
+        : '');
     originRef.current = null; measureRef.current = null;
     setMeasureFrom(null); setMeasureTo(null); setOrigin(null); setAim(null);
   };
@@ -6612,6 +6638,68 @@ export default function BattleMap({
                 <span className="rt-bm-hint">Sets what it does and the roll to call; its squares stay.</span>
               </div>
               <div className="rt-bm-bar">
+                <label className="rt-bm-num"><span>Event card</span>
+                  <select value="" aria-label="Make this trigger an event card"
+                    onChange={(e) => { if (e.target.value) patch({ triggers: m.triggers.map((t) => (t.id === cur.id ? applyEventPreset(t, e.target.value) : t)) }); }}>
+                    <option value="">{'\u2014 make it ask \u2014'}</option>
+                    {EVENT_PRESETS.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+                  </select>
+                </label>
+                {cur.choices.length === 0 && (
+                  <button type="button" className="rt-btn ghost"
+                    onClick={() => set({ choices: [{ label: 'Choice 1' }, { label: 'Choice 2' }] })}>Write my own</button>
+                )}
+                <span className="rt-bm-hint">A scene to read out and two or three choices; the party picks, you press it.</span>
+              </div>
+              {cur.choices.length > 0 && (() => {
+                // One effect a choice, in the editor: the presets may carry two,
+                // and picking here replaces them with the one picked.
+                const DOES = [
+                  ['', 'Nothing: narrate it', {}],
+                  ['reveal', 'Lift the fog off the room', { reveal: true }],
+                  ['contacts', 'Bring out what waits', { contacts: true }],
+                  ['open', 'Open its doors', { doors: 'open' }],
+                  ['jammed', 'Seal its doors', { doors: 'jammed' }],
+                  ['dark', 'Lights out', { light: 'dark' }],
+                  ['clear', 'Lights on', { light: 'clear' }],
+                  ['noise', 'A noise (pings what hears it)', { noise: 'shot' }],
+                  ['warp', 'A warp hazard on its squares', { hazard: 'warp' }]
+                ];
+                const doesOf = (c) => (c.reveal ? 'reveal' : c.contacts ? 'contacts' : c.doors === 'open' ? 'open'
+                  : c.doors ? 'jammed' : c.light === 'dark' ? 'dark' : c.light ? 'clear' : c.noise ? 'noise' : c.hazard ? 'warp' : '');
+                const setChoice = (i, p) => set({ choices: cur.choices.map((c, j) => (j === i ? { ...c, ...p } : c)) });
+                const blank = { reveal: false, contacts: false, doors: '', light: '', hazard: '', noise: '' };
+                return (<>
+                  <textarea className="rt-ta" rows={2} value={cur.scene} maxLength={500} aria-label="Scene to read out"
+                    placeholder="The scene, read out to the table when it goes off."
+                    onChange={(e) => set({ scene: e.target.value })} />
+                  {cur.choices.map((c, i) => (
+                    <div key={i} className="rt-bm-bar">
+                      <input className="rt-field" style={{ width: 'auto', flex: 1, minWidth: 140 }} value={c.label} maxLength={60} aria-label={`Choice ${i + 1}`}
+                        onChange={(e) => setChoice(i, { label: e.target.value })} />
+                      <input className="rt-field" style={{ width: 'auto', flex: 3, minWidth: 200 }} value={c.outcome} maxLength={400} aria-label={`What choice ${i + 1} leads to`}
+                        placeholder="What happens, and what they roll"
+                        onChange={(e) => setChoice(i, { outcome: e.target.value })} />
+                      <select value={doesOf(c)} aria-label={`What choice ${i + 1} does to the room`}
+                        onChange={(e) => setChoice(i, { ...blank, ...(DOES.find((d) => d[0] === e.target.value) || DOES[0])[2] })}>
+                        {DOES.map(([v, n]) => <option key={v} value={v}>{n}</option>)}
+                      </select>
+                      {cur.choices.length > 2 && (
+                        <button type="button" className="rt-btn ghost" aria-label={`Take choice ${i + 1} off`}
+                          onClick={() => set({ choices: cur.choices.filter((_, j) => j !== i) })}>{'\u00d7'}</button>
+                      )}
+                    </div>
+                  ))}
+                  <div className="rt-bm-bar">
+                    {cur.choices.length < MAX_CHOICES && (
+                      <button type="button" className="rt-btn ghost"
+                        onClick={() => set({ choices: [...cur.choices, { label: `Choice ${cur.choices.length + 1}` }] })}>Add a choice</button>
+                    )}
+                    <button type="button" className="rt-btn ghost" onClick={() => set({ choices: [], scene: '' })}>No longer an event</button>
+                  </div>
+                </>);
+              })()}
+              <div className="rt-bm-bar">
                 <label className="rt-bm-num"><input type="checkbox" checked={cur.reveal}
                   onChange={(e) => set({ reveal: e.target.checked })} /><span>Lift the fog off its room</span></label>
                 <label className="rt-bm-num"><input type="checkbox" checked={cur.contacts}
@@ -7061,6 +7149,27 @@ export default function BattleMap({
             <button type="button" className="rt-btn" onClick={rollDeck}>
               Generate deck
             </button>
+          </div>
+          <div className="rt-bm-bar">
+            <label className="rt-bm-num" title="Something to go in for: placed on the rooms the layout makes, with the starting room, markers, contacts and triggers to match.">
+              <span>Quest</span>
+              <select value={genQuest} aria-label="Quest" onChange={(e) => setGenQuest(e.target.value)}>
+                {QUEST_TYPES.map((qt) => <option key={qt.id} value={qt.id}>{qt.name}</option>)}
+              </select>
+            </label>
+            {genQuest === 'relics' && (
+              <label className="rt-bm-num"><span>Relics</span>
+                <input type="number" min={RELICS_MIN} max={RELICS_MAX} value={genRelics} aria-label="How many relics"
+                  onChange={(e) => setGenRelics(e.target.value)} />
+              </label>
+            )}
+            {genQuest && (
+              <span className="rt-bm-hint">
+                {Object.keys(m.floor).length > 0 && buildAround
+                  ? 'A quest needs a new layout: untick Build around to lay one.'
+                  : 'Laid on the new layout: what to reach, where, and what guards it.'}
+              </span>
+            )}
           </div>
 
           {/* Growing a built deck, rather than laying out a new one. Here
@@ -7936,11 +8045,50 @@ export default function BattleMap({
 
       {/* WHAT WENT OFF, for the GM: on every copy of the map but the table's
           own screen, with the note written for it. */}
+      {/* THE QUEST, for the GM: the briefing to read out, their own note,
+          and the goals to tick off as the party gets there. */}
+      {m.quest && !projecting && (
+        <div className="rt-bm-quest" role="region" aria-label="Quest">
+          <div className="rt-sechead">
+            <h4>Quest: {m.quest.title}{questDone(m.quest) ? ' \u2713' : ''}</h4>
+            <button type="button" className="rt-btn ghost" onClick={() => setQuestOpen((o) => !o)}
+              aria-expanded={questOpen ? 'true' : 'false'}>{questOpen ? 'Hide' : 'Show'}</button>
+          </div>
+          {questOpen && (<>
+            <p className="rt-bm-quest-brief"><strong>Read out:</strong> {m.quest.brief}</p>
+            <p className="rt-bm-hint"><strong>For you:</strong> {m.quest.gm}</p>
+            <ul className="rt-bm-quest-goals">
+              {m.quest.goals.map((g, i) => (
+                <li key={i}>
+                  <label className="rt-bm-num"><input type="checkbox" checked={g.done}
+                    onChange={() => patch({ quest: tickGoal(m.quest, i) })} /><span>{g.label}</span></label>
+                </li>
+              ))}
+            </ul>
+            {tab === 'build' && (
+              <button type="button" className="rt-btn ghost" onClick={() => patch({ quest: null })}
+                title="The markers, contacts and triggers it laid stay on the deck">Drop the quest</button>
+            )}
+          </>)}
+        </div>
+      )}
+
       {sprung && sprung.length > 0 && !projecting && (
         <div className="rt-bm-sprung" ref={sprungRef} role="status">
-          {sprung.map((f) => (
-            <p key={f.id}><strong>{f.name || 'A trigger'} went off.</strong>{f.note ? ' ' + f.note : ''}</p>
-          ))}
+          {sprung.map((f) => (f.choices && f.choices.length ? (
+            <div key={f.id}>
+              <p><strong>{f.name || 'An event'}.</strong> Read this out:</p>
+              <p className="rt-bm-scene">{f.scene}</p>
+              <div className="rt-bm-choices" role="group" aria-label={`What does the party do? ${f.name || ''}`}>
+                {f.choices.map((c, i) => (
+                  <button key={i} type="button" className="rt-btn" disabled={!onChange}
+                    title={c.outcome} onClick={() => chooseByHand(f, i)}>{c.label}</button>
+                ))}
+              </div>
+            </div>
+          ) : (
+            <p key={f.id}><strong>{f.name || 'A trigger'}{f.chosen ? '.' : ' went off.'}</strong>{f.note ? ' ' + f.note : ''}</p>
+          )))}
           {onDismissSprung && (
             <button type="button" className="rt-btn ghost" onClick={onDismissSprung}>Dismiss</button>
           )}

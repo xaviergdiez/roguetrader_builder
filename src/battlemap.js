@@ -34,6 +34,7 @@ import { readBackdrop } from './backdrop.js';
 import { readTriggers, rearmAll } from './triggers.js';
 import { readAreas } from './areas.js';
 import { readSketch } from './sketchplan.js';
+import { readQuest, freshQuest } from './missions.js';
 
 /* ------------------------------ themes ------------------------------ */
 
@@ -422,7 +423,10 @@ export const EMPTY_MAP = {
      note of what is out there, and the one thing fog is allowed to leak —
      an auspex sweep turns a hidden contact into a ping, which says something
      is there without saying what, or opening the deck around it. */
-  contacts: {}          // { 'x,y': { name, encounterId, hostileId, state } }
+  contacts: {},         // { 'x,y': { name, encounterId, hostileId, state } }
+  /* A QUEST laid on the deck by the generator (missions.js): the briefing to
+     read out, the GM's note, and the goals to tick off. null for none. */
+  quest: null
 };
 
 // ~1.5MB of base64, which is a 768px JPEG with room to spare. Past this a
@@ -1102,6 +1106,7 @@ export function readMap(m) {
     areas: readAreas(src.areas),
     props: readProps(src.props, int(src.cols, EMPTY_MAP.cols, MIN_GRID, MAX_GRID), int(src.rows, EMPTY_MAP.rows, MIN_GRID, MAX_GRID)),
     sketch: readSketch(src.sketch),
+    quest: readQuest(src.quest),
     deck: typeof src.deck === 'string' && /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(src.deck) ? src.deck : null
   };
 }
@@ -2180,6 +2185,8 @@ export function publishMap(saved) {
     triggers: rearmAll(s.map.triggers),
     // The sketch made the deck; the table plays the deck.
     sketch: null,
+    // Tonight's quest starts with nothing done.
+    quest: freshQuest(s.map.quest),
     deck: saved && typeof saved.id === 'string' ? saved.id : s.map.deck
   };
 }

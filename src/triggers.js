@@ -83,6 +83,89 @@ export function applyTriggerPreset(t, presetId) {
   return readTrigger({ ...t, ...p.patch, name: p.name, id: t.id, cells: t.cells, armed: true });
 }
 
+/* EVENT CARDS: a trigger that asks the party something. Beside what it does
+   when it goes off, it carries a SCENE (read out to the table) and two or
+   three CHOICES. The GM takes the party's answer by pressing it; the choice's
+   outcome is told and its own effects (doors, contacts, light, a hazard, a
+   noise, the fog) land on the trigger's room, the same way the trigger's own
+   do. A choice with no effect is the GM's to narrate.
+
+   The presets are this builder's own: small scenes of a derelict, written to
+   be dropped anywhere on a deck. */
+export const MAX_CHOICES = 3;
+export const CHOICE_EFFECTS = ['reveal', 'contacts', 'doors', 'light', 'hazard', 'noise'];
+
+export const EVENT_PRESETS = [
+  { id: 'dying_servitor', name: 'Dying servitor',
+    scene: 'A servitor lies pinned under a fallen beam, its vox-grille clicking the same three binary phrases over and over. One of its eyes still tracks you.',
+    choices: [
+      { label: 'Grant it the Emperor’s Peace', outcome: 'It stills. Whatever it knew goes with it. Nothing else on the deck notices.' },
+      { label: 'Plug into its memory core', outcome: 'Tech-Use (+0). Success: a fragment of the deck plan and where the nearest hostiles are. Failure: its scream carries.', noise: 'shot', reveal: true },
+      { label: 'Leave it', outcome: 'It keeps clicking behind them. Later, when it matters, it is still clicking.' }
+    ] },
+  { id: 'sealed_reliquary', name: 'Sealed reliquary',
+    scene: 'A reliquary of black iron, sealed with wax and a litany in High Gothic. Something inside shifts when you come near.',
+    choices: [
+      { label: 'Force it open', outcome: 'Strength (-10). Inside: a relic worth 1d5 Profit Factor, and whatever was keeping it company.', noise: 'door', contacts: true },
+      { label: 'Read the litany and open it properly', outcome: 'Common Lore (Imperial Creed) (-10). Success: it opens quietly and the relic is theirs. Failure: as if forced.' },
+      { label: 'Leave it sealed', outcome: 'Some things are sealed for a reason. The Explorator in the party may disagree.' }
+    ] },
+  { id: 'stranded_crew', name: 'Stranded crew',
+    scene: 'A handful of ratings barricaded in a storeroom, half-starved, lasguns shaking. Their leader asks if you are real.',
+    choices: [
+      { label: 'Take them along', outcome: 'They follow. Each round of combat, one of them may soak a hit meant for a character. They slow the party to half speed.' },
+      { label: 'Give them supplies and a way out', outcome: 'They tell you what they saw: the GM names one danger on the deck and where it is.', reveal: true },
+      { label: 'Leave them', outcome: 'The barricade goes back up. Later, the party may hear them die.' }
+    ] },
+  { id: 'flickering_cogitator', name: 'Flickering cogitator',
+    scene: 'A cogitator station hums back to life as you pass. A single rune pulses on the screen: OVERRIDE?',
+    choices: [
+      { label: 'Restore the lumens', outcome: 'The lights come up in this section. Anything hiding here is hiding a lot less well.', light: 'clear', contacts: true },
+      { label: 'Override the doors', outcome: 'Every door in this room opens at once. So does every door something else was waiting behind.', doors: 'open', noise: 'door' },
+      { label: 'Purge it', outcome: 'Tech-Use (-10) or it locks the room down instead.', doors: 'jammed' }
+    ] },
+  { id: 'whispering_vent', name: 'Whispering vent',
+    scene: 'From a vent overhead, a voice that sounds like one of yours is calling your names.',
+    choices: [
+      { label: 'Investigate', outcome: 'Fear (1). Something in the vents has learned their voices. Willpower (+0) or the investigator gains 1 Insanity.', hazard: 'warp' },
+      { label: 'Weld it shut', outcome: 'A Full Action and a Tech-Use Test. The whispering stops. For now.' },
+      { label: 'Move on, quickly', outcome: 'The voice follows them for a while. It does not get tired.', noise: 'whisper' }
+    ] }
+];
+export const eventPresetById = (id) => EVENT_PRESETS.find((p) => p.id === id) || null;
+
+// A trigger made over to an event card: its squares kept, armed again. It
+// goes off when the party steps in, and does nothing on its own but ask.
+export function applyEventPreset(t, presetId) {
+  const p = eventPresetById(presetId);
+  if (!p || !t) return t;
+  return readTrigger({
+    ...t, name: p.name, id: t.id, cells: t.cells, armed: true, once: true, when: 'entered',
+    reveal: false, contacts: false, doors: '', light: '', hazard: '', noise: '',
+    note: 'Read the scene out and let the party choose.', scene: p.scene, choices: p.choices
+  });
+}
+
+export function readChoice(v) {
+  if (!v || typeof v !== 'object') return null;
+  // A choice being retyped keeps its place: an emptied label reads 'Choice'.
+  const label = String(v.label == null ? '' : v.label).slice(0, 60) || 'Choice';
+  const word = (x) => (typeof x === 'string' && /^[a-z_]{1,24}$/.test(x) ? x : '');
+  return {
+    label,
+    outcome: String(v.outcome == null ? '' : v.outcome).slice(0, 400),
+    reveal: Boolean(v.reveal),
+    contacts: Boolean(v.contacts),
+    doors: TRIGGER_DOORS.some((d) => d.id === v.doors) ? v.doors : '',
+    light: word(v.light),
+    hazard: word(v.hazard),
+    noise: word(v.noise)
+  };
+}
+
+// Whether a choice changes the deck, or is the GM's to narrate.
+export const choiceActs = (c) => Boolean(c && (c.reveal || c.contacts || c.doors || c.light || c.hazard || c.noise));
+
 export const MAX_TRIGGERS = 40;
 export const MAX_TRIGGER_CELLS = 400;
 
@@ -114,7 +197,9 @@ export function readTrigger(v) {
     hazard: word(v.hazard),
     noise: word(v.noise),
     cue: typeof v.cue === 'string' && REF.test(v.cue) ? v.cue : '',
-    handout: typeof v.handout === 'string' && /^h[a-z0-9]{4,40}$/.test(v.handout) ? v.handout : ''
+    handout: typeof v.handout === 'string' && /^h[a-z0-9]{4,40}$/.test(v.handout) ? v.handout : '',
+    scene: String(v.scene == null ? '' : v.scene).slice(0, 500),
+    choices: (Array.isArray(v.choices) ? v.choices : []).map(readChoice).filter(Boolean).slice(0, MAX_CHOICES)
   };
 }
 

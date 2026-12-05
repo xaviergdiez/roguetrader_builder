@@ -24,6 +24,7 @@
 import { gearInfo } from './gear.js';
 import { resolveTest } from './dice.js';
 import { applyDamage } from './wounds.js';
+import { markMorale } from './morale.js';
 
 /* ------------------------------ action economy ------------------------------
    type: 'half' | 'full' | 'reaction'. A turn is one Full Action, or two Half
@@ -597,7 +598,9 @@ export const GROUND_EVENTS = [
   GE('pinning_prompt', 'GM prompts a Pinning test', { gmOnly: true, target: 'player', logOnly: true }),
   GE('fear_prompt', 'GM prompts a Fear test', { gmOnly: true, target: 'player', logOnly: true }),
   // A note for the table's log that changes nothing (an NPC's break test).
-  GE('gm_note', 'GM note to the log', { gmOnly: true, target: 'npc', logOnly: true })
+  GE('gm_note', 'GM note to the log', { gmOnly: true, target: 'npc', logOnly: true }),
+  // A hostile's morale test (morale.js): marked as taken, Fleeing if it broke.
+  GE('npc_morale', 'GM rolls a hostile\u2019s morale', { gmOnly: true, target: 'npc' })
 ];
 
 export const groundEventById = (id) => GROUND_EVENTS.find((e) => e.id === id) || null;
@@ -756,6 +759,14 @@ export function applyGroundEvent(combat, event, { d10 = () => 5 } = {}) {
       // Nothing to patch — the log entry (appended by the caller, same as
       // every other event) is the whole point of this one.
       return { patch: {}, fields: [], unknown: false };
+
+    case 'npc_morale': {
+      const i = npcs.findIndex((n) => n.id === e.npcId);
+      if (i < 0 || !['bloodied', 'losses'].includes(e.reason)) return { patch: {}, fields: [], unknown: true };
+      const nextNpcs = npcs.slice();
+      nextNpcs[i] = markMorale(npcs[i], { reason: e.reason, broke: Boolean(e.broke) });
+      return { patch: { ground: { ...ground, npcs: nextNpcs } }, fields: ['ground'], unknown: false };
+    }
 
     case 'npc_damage': {
       const i = npcs.findIndex((n) => n.id === e.npcId);

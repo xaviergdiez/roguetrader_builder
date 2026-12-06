@@ -2031,6 +2031,10 @@ const CSS = `
 .rt-scene .rt-field{flex:1;min-width:160px;}
 .rt-scene-note{width:100%;margin:4px 0;}
 .rt-morale{margin:6px 0 10px;padding:6px 10px;border-left:3px solid #e67e22;background:rgba(230,126,34,.08);}
+.rt-bm-ownquest{margin:4px 0 8px;padding:8px 12px;border-left:4px solid #f1c40f;background:rgba(241,196,15,.06);}
+.rt-bm-ownquest .rt-ta{width:100%;margin:2px 0 6px;min-height:0;height:auto;}
+.rt-bm-ownquest .rt-field{width:auto;min-width:240px;}
+.rt-bm-ownquest-h{display:block;font-size:11px;letter-spacing:.08em;text-transform:uppercase;opacity:.75;}
 .rt-bm-quest{margin:8px 0;padding:10px 14px;border:1px solid rgba(241,196,15,.55);background:rgba(40,32,8,.85);border-radius:6px;}
 .rt-bm-quest h4{margin:0;color:#f1c40f;}
 .rt-bm-quest-brief{margin:6px 0;font-size:14px;font-style:italic;}

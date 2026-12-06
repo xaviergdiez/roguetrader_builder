@@ -5,6 +5,7 @@ import {
   TILE_CATALOG, TILE_CATEGORIES, stampCells, paintCells,
   wallMask, cornerPillar, wallBetween, doorPlacement, doorHidden, WALL_N, WALL_E, WALL_S, WALL_W,
   DOOR_STATES, nextDoorState, MARKER_TYPES, markerTypeById, TARGET_BONUS,
+  combineHazards, shotTotal, pullLever, nearestGate, leverGate,
   reachBetween, rangeRings, areaCells, coneCells, visibleCells, unobstructed,
   overlayKindFor, onDeck, revealArea, concealArea, visibleExplored, fitGrid, brushCells,
   clampZoom, MIN_ZOOM, MAX_ZOOM, textureAdvice, rotateMap, rotationFits,
@@ -57,8 +58,10 @@ import {
   TRIGGER_PRESETS, applyTriggerPreset, EVENT_PRESETS, applyEventPreset, MAX_CHOICES
 } from './triggers.js';
 import { springTriggers, springNow, chooseEvent } from './triggerfire.js';
+import { placeTraps, describeRooms, placeGate, TRAPS_MAX } from './dressing.js';
+import { tally as voteTally, leading as voteLeading } from './votes.js';
 import {
-  QUEST_TYPES, placeQuest, tickGoal, questDone, RELICS_MIN, RELICS_MAX, RELICS_DEFAULT, CUSTOM_PLACES, CUSTOM_MARKERS,
+  QUEST_TYPES, placeQuest, arrival, tickGoal, questDone, RELICS_MIN, RELICS_MAX, RELICS_DEFAULT, CUSTOM_PLACES, CUSTOM_MARKERS,
   readCustomQuests, saveCustomQuest, dropCustomQuest, blankCustomQuest, readCustomQuest
 } from './missions.js';
 import { SITUATION_MODIFIERS, GROUND_CONDITIONS } from './groundcombat.js';
@@ -133,7 +136,7 @@ const PLAY_TOOLS = ['fog', 'start', 'contact', 'noise', 'light', 'trigger', 'are
 
 /* Markers that are part of the deck rather than laid on it mid-session: a
    click in play WORKS them (or leaves them be), it never lifts them. */
-const FIXTURES = new Set(['cogitator', 'turret', 'shrine', 'vent', 'lamp', 'stairs']);
+const FIXTURES = new Set(['cogitator', 'turret', 'shrine', 'vent', 'lamp', 'stairs', 'lever']);
 // The colours a lamp can be given from the menu.
 const LAMP_COLOURS = [['#ffd59a', 'Lamp-warm'], ['#f4f1e8', 'White'], ['#ff5a3c', 'Red (alarm)'], ['#7ee08a', 'Green'], ['#7fb8ff', 'Blue']];
 const FACINGS = ['North', 'North-east', 'East', 'South-east', 'South', 'South-west', 'West', 'North-west'];
@@ -1043,6 +1046,27 @@ function drawLob(ctx, x1, y1, x2, y2) {
    is one beam end to end; a blocked one stops dead at whatever stopped it
    and continues as a thin dashed line, so the picture agrees with the label
    instead of drawing confidently through a sealed bulkhead. */
+/* A lever: a plate on the deck and a handle, thrown up when its gate is up.
+   A lever with no gate is drawn grey. */
+function drawLever(ctx, x0, y0, px, up, linked) {
+  const cx = x0 + px / 2, cy = y0 + px / 2;
+  ctx.save();
+  ctx.fillStyle = '#2b2f35';
+  ctx.strokeStyle = linked ? '#b0bec5' : '#666';
+  ctx.lineWidth = Math.max(1, px * 0.04);
+  ctx.fillRect(cx - px * 0.22, cy + px * 0.08, px * 0.44, px * 0.18);
+  ctx.strokeRect(cx - px * 0.22, cy + px * 0.08, px * 0.44, px * 0.18);
+  const a = up ? -Math.PI * 0.32 : -Math.PI * 0.68;
+  const len = px * 0.38;
+  ctx.strokeStyle = linked ? '#cfd8dc' : '#777';
+  ctx.lineWidth = Math.max(2, px * 0.08);
+  ctx.lineCap = 'round';
+  ctx.beginPath(); ctx.moveTo(cx, cy + px * 0.12); ctx.lineTo(cx + Math.cos(a) * len, cy + px * 0.12 + Math.sin(a) * len); ctx.stroke();
+  ctx.fillStyle = linked ? (up ? '#2ecc71' : '#e74c3c') : '#777';
+  ctx.beginPath(); ctx.arc(cx + Math.cos(a) * len, cy + px * 0.12 + Math.sin(a) * len, px * 0.08, 0, Math.PI * 2); ctx.fill();
+  ctx.restore();
+}
+
 function drawShot(ctx, px, from, to, blocked, style = {}) {
   const x1 = from.x * px + px / 2, y1 = from.y * px + px / 2;
   const x2 = to.x * px + px / 2, y2 = to.y * px + px / 2;
@@ -1144,6 +1168,7 @@ export default function BattleMap({
      (play the sound, put up the handout, tell the GM); and what went off
      last, held by the owner so every copy of the map shows the same note. */
   cues = [], handouts = [], onTriggers = null, sprung = null, onDismissSprung = null, onChoice = null,
+  crewVote = null, onCrewVote = null,
   /* HANDOUTS ON THE MAP (maphandouts.js): what the missions have tied to
      things on this deck, by square. Working the thing in play puts its
      handout up over the map, in whichever window the map is in. */
@@ -1361,6 +1386,10 @@ export default function BattleMap({
   // A quest laid on a freshly generated deck (missions.js), and its card.
   const [genQuest, setGenQuest] = useState('');
   const [genRelics, setGenRelics] = useState(RELICS_DEFAULT);
+  // Dressing (dressing.js): hidden traps, room descriptions, a gate and lever.
+  const [genTraps, setGenTraps] = useState(0);
+  const [genRooms, setGenRooms] = useState(false);
+  const [genGate, setGenGate] = useState(false);
   /* The GM's own quests, kept in this browser, and the one being written:
      picking a saved one copies it here to change; Save writes it back. */
   const [myQuests, setMyQuests] = useState(() => {
@@ -1602,15 +1631,29 @@ export default function BattleMap({
     if (!onChange) return;
     if (!gestureRef.current) { remember(m); gestureRef.current = true; }
     let merged = { ...m, ...next };
+    const told = [];
     if (tabRef.current === 'play' && merged.fog && anyArmed(m.triggers)) {
       const s = springTriggers(m, merged);
       if (s.fired.length) {
         merged = s.map;
-        if (onTriggers) onTriggers(s.fired);
+        told.push(...s.fired);
       }
     }
+    // HAZARDS THAT MEET (combineHazards): fire reaching a slick, a current
+    // reaching water, worked out as soon as they touch, and told.
+    if (merged.hazards !== m.hazards) {
+      const c = combineHazards(merged.hazards, merged.floor);
+      if (c.events.length) {
+        merged = { ...merged, hazards: c.hazards };
+        told.push({ id: 'hz' + Date.now().toString(36), name: 'Hazards meet', chosen: true,
+          note: c.events.map((e) => `${e.says}: ${e.squares} square${e.squares === 1 ? '' : 's'}.`).join(' ') });
+      }
+    }
+    if (told.length && onTriggers) onTriggers(told);
     onChange(merged);
   };
+  // Something the table should be told, on the card triggers use.
+  const tell = (name, note) => { if (onTriggers) onTriggers([{ id: 'n' + Date.now().toString(36), name, note, chosen: true }]); };
   // Sprung by the GM's hand, armed or not, as its own undoable step.
   const fireByHand = (t) => {
     if (!onChange || !t) return;
@@ -2048,6 +2091,15 @@ export default function BattleMap({
       weaponRangeM: weapon ? weapon.range : null
     });
   }, [measureFrom, measureTo, m, weapon]);
+
+  /* THE SHOT, ALL IN: range, a marked target and the light the target
+     stands in, as the one number to read off. Cover is armour, not a
+     modifier, so it stays out of it. */
+  const allIn = useMemo(() => {
+    if (!measurement || !measureTo) return null;
+    const mods = Object.fromEntries(SITUATION_MODIFIERS.map((x) => [x.id, x.mod]));
+    return shotTotal(m, measurement, measureTo, mods);
+  }, [measurement, measureTo, m]);
 
   /* What the target's square adds to the shot beyond its range: the cover it
      is behind, as it stands after the hits it has taken, and the light it is
@@ -2671,6 +2723,16 @@ export default function BattleMap({
       // the switch.
       // Stairs are taken: the table goes to the deck they lead to.
       if (m.markers[k] && m.markers[k].type === 'stairs') { takeStairs(pos); return; }
+      // A lever is pulled: its gate goes up, or down again. Heard as a door.
+      if (m.markers[k] && m.markers[k].type === 'lever') {
+        const r = pullLever(m, pos);
+        if (!r) { tell('Lever', 'It moves, but works nothing: no gate is linked to it. Right-click it to link one.'); return; }
+        if (r.stuck) { tell('Lever', 'It moves, and the gate does not: something has jammed it. Strength (-20) to force the bars.'); return; }
+        const { gate, raised, ...p } = r;
+        patch({ ...p, contacts: noisePing(m, gate, 'door') });
+        tell('Lever', raised ? 'Chains rattle and the gate grinds up. The way is open.' : 'The gate crashes down.');
+        return;
+      }
       if (m.markers[k] && m.markers[k].type === 'lamp') {
         patch({ markers: { ...m.markers, [k]: { ...m.markers[k], on: m.markers[k].on === false } } });
         return;
@@ -2708,6 +2770,9 @@ export default function BattleMap({
       else if (markerType === 'vent') { patch(placeVent(m, pos, markerTypeById('vent').name)); return; }
       else if (markerType === 'turret') {
         markers[k] = { type: 'turret', label: markerTypeById('turret').name, facing: turretFacing };
+      } else if (markerType === 'lever') {
+        // A lever works the gate nearest it, until the GM picks another.
+        markers[k] = { type: 'lever', label: markerTypeById('lever').name, gate: nearestGate(m, pos) };
       } else markers[k] = { type: markerType, label: markerTypeById(markerType).name };
       patch({ markers });
       return;
@@ -4019,6 +4084,12 @@ export default function BattleMap({
         if (mk.type === 'turret') { withContactShadow(ctx, px, z, () => drawTurret(ctx, cx * px, cy * px, px, mk.facing, mk.state)); return; }
         if (mk.type === 'shrine') { withContactShadow(ctx, px, z, () => drawShrine(ctx, cx * px, cy * px, px)); return; }
         if (mk.type === 'vent') { drawVent(ctx, cx * px, cy * px, px, tokenAt('marker', 'vent', null, cx, cy)); return; }
+        if (mk.type === 'lever') {
+          const gd = mk.gate && m.doors[mk.gate];
+          const linked = Boolean(gd && gd.kind === 'gate');
+          withContactShadow(ctx, px, z, () => drawLever(ctx, cx * px, cy * px, px, linked && gd.state === 'open', linked));
+          return;
+        }
         ctx.fillStyle = markerTypeById(mk.type).colour;
         ctx.globalAlpha = 0.55;
         ctx.beginPath(); ctx.arc(mx, my, px * 0.36, 0, Math.PI * 2); ctx.fill();
@@ -4179,6 +4250,9 @@ export default function BattleMap({
       //      table's screen while it is being played.
       if (m.triggers.length && (!proj || tabNow === 'build')) {
         ctx.save();
+        // Two zones starting on one square (a room's description and a trap
+        // in it) have their names stacked, not printed over each other.
+        const labelsAt = new Map();
         for (const t of m.triggers) {
           const on = mode === 'trigger' && t.id === trigId;
           ctx.fillStyle = t.armed ? `rgba(168,85,247,${on ? 0.3 : 0.16})` : 'rgba(140,140,150,0.12)';
@@ -4203,7 +4277,11 @@ export default function BattleMap({
             ctx.font = `${Math.max(9, Math.floor(px * 0.26))}px system-ui, sans-serif`;
             ctx.textAlign = 'left';
             ctx.fillStyle = t.armed ? 'rgba(235,215,255,0.95)' : 'rgba(200,200,205,0.8)';
-            ctx.fillText((t.name || 'Trigger') + (t.armed ? '' : ' \u2713'), first.x * px + 3, first.y * px + Math.max(10, px * 0.3));
+            const lk = first.x + ',' + first.y;
+            const nth = labelsAt.get(lk) || 0;
+            labelsAt.set(lk, nth + 1);
+            const lh = Math.max(11, px * 0.3);
+            ctx.fillText((t.name || 'Trigger') + (t.armed ? '' : ' \u2713'), first.x * px + 3, first.y * px + Math.max(10, px * 0.3) + nth * lh);
           }
         }
         ctx.restore();
@@ -4642,6 +4720,17 @@ export default function BattleMap({
     // 9. The measuring tape.
     if (measureFrom && measureTo && measurement) {
       drawShot(ctx, px, measureFrom, measureTo, measurement.blocked);
+      // The number on the table, by the target: all in, light included.
+      if (allIn && !measurement.blocked) {
+        const tx = measureTo.x * px + px / 2, ty = measureTo.y * px - px * 0.15;
+        const tag = `${allIn.total >= 0 ? '+' : ''}${allIn.total}${allIn.light ? ` (${allIn.lightName.toLowerCase()} ${allIn.light})` : ''}`;
+        ctx.save();
+        ctx.font = `bold ${Math.max(10, Math.round(px * 0.32))}px sans-serif`;
+        ctx.textAlign = 'center'; ctx.textBaseline = 'bottom';
+        ctx.lineWidth = 3; ctx.strokeStyle = '#000'; ctx.strokeText(tag, tx, ty);
+        ctx.fillStyle = allIn.light ? '#ffcf6b' : '#fff'; ctx.fillText(tag, tx, ty);
+        ctx.restore();
+      }
     }
 
     // 10. The calibration bar. Drawn last and over everything, because its
@@ -4691,7 +4780,7 @@ export default function BattleMap({
     draw();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [m, px, theme, hover, mode, tileId, rotation, brush, overlay, origin, aim, weapon, coneAngle, projecting,
-      measureFrom, measureTo, measurement, showZones, showCalibration, seeable, shown, textureTick, caught,
+      measureFrom, measureTo, measurement, allIn, showZones, showCalibration, seeable, shown, textureTick, caught,
       tokenTick, noiseKind, zoom, showOptions, startCells, lightScope, tab, mediaTick, hoverEdge, moving, trigId,
       picOpen, picHover, areaId, strokeTick, sketchPlan, sketchPic, mapHandouts, coverType]);
 
@@ -5342,23 +5431,41 @@ export default function BattleMap({
       : ownQuest && (genQuest === 'new' || genQuest.startsWith('cq'))
         ? placeQuest(out, { type: 'custom', custom: ownQuest, seed: out.seed })
         : placeQuest(out, { type: genQuest, seed: out.seed, relics: genRelics });
+    /* DRESSING: laid against the quest's start and far end, or the deck's
+       own when there is no quest. Traps keep off the quest's squares; room
+       descriptions take what is left of the trigger list. */
+    const ends = q ? { start: q.start, deep: null } : (genTraps || genGate) ? arrival(out, out.seed) : null;
+    const questTriggers = q ? q.triggers : [];
+    const gate = genGate && ends ? placeGate(out, { seed: out.seed, start: ends.start, deep: ends.deep }) : null;
+    const traps = genTraps && ends
+      ? placeTraps(out, { count: genTraps, seed: out.seed, start: ends.start, taken: questTriggers.flatMap((t) => t.cells) })
+      : [];
+    const described = genRooms ? describeRooms(out, { seed: out.seed, max: 40 - questTriggers.length - traps.length }) : [];
+    const markersAfter = { ...(q ? q.markers : {}), ...(gate ? gate.markers : {}) };
     patch({
       floor: out.floor,
-      doors: out.doors,
+      doors: gate ? { ...out.doors, ...gate.doors } : out.doors,
       // Everything that was placed ON the old deck refers to squares that no
       // longer exist. Left behind, a crate sits in the void and a contact
       // pings from inside a wall, and a trap waits on squares that are wall.
-      cover: {}, props: [], hazards: {}, markers: {}, contacts: {}, triggers: [],
+      cover: {}, props: [], hazards: {}, markers: markersAfter, contacts: {}, triggers: [...described, ...questTriggers, ...traps],
       explored: {}, viewpoint: null, quest: null,
-      ...(q ? { markers: q.markers, contacts: q.contacts, triggers: q.triggers, start: q.start, quest: q.quest } : {}),
+      ...(q ? { contacts: q.contacts, start: q.start, quest: q.quest } : ends ? { start: ends.start } : {}),
       ...(genStyle === 'caverns' ? { outline: 'organic' } : m.outline === 'organic' ? { outline: 'square' } : {})
     });
     if (q) setQuestOpen(true);
-    setDeckMsg(genQuest && !q
+    const extra = [
+      traps.length ? `${traps.length} hidden trap${traps.length === 1 ? '' : 's'}` : '',
+      described.length ? `${described.length} room description${described.length === 1 ? '' : 's'}` : '',
+      gate ? 'a barred gate and its lever' : (genGate ? '' : '')
+    ].filter(Boolean);
+    const dressed = extra.length ? ` Dressed with ${extra.join(', ')}.` : '';
+    const missed = genGate && !gate ? ' No door on the way to the far end could take a gate.' : '';
+    setDeckMsg((genQuest && !q
       ? 'This layout came out with too few rooms for a quest. Try another seed or a bigger grid.'
       : q ? `${q.quest.title}: the starting room, ${Object.keys(q.markers).length} marker${Object.keys(q.markers).length === 1 ? '' : 's'}, `
         + `${Object.keys(q.contacts).length} contact${Object.keys(q.contacts).length === 1 ? '' : 's'} and ${q.triggers.length} trigger${q.triggers.length === 1 ? '' : 's'} are laid. The briefing is in the Quest card.`
-        : '');
+        : '') + dressed + missed);
     originRef.current = null; measureRef.current = null;
     setMeasureFrom(null); setMeasureTo(null); setOrigin(null); setAim(null);
   };
@@ -5933,6 +6040,20 @@ export default function BattleMap({
           run: () => clickDoor({ x: at.x, y: at.y }, st)
         });
       }
+      /* FORCED: a shut or jammed door got open the hard way. It opens, and
+         the noise of it carries much further than a door opened by hand. */
+      if (here.state !== 'open' && here.kind !== 'window' && !(here.kind === 'secret' && !here.found)) {
+        a.push({
+          key: 'door-force', label: `Force the ${name} open (loud)`, checked: false,
+          run: () => {
+            const pos = { x: at.x, y: at.y };
+            const p = playDoor(m, pos, 'open');
+            if (!p || !p.doors) return;
+            patch({ ...p, contacts: noisePing(m, pos, 'forced') });
+            tell(`Forced ${name}`, 'It gives with a crash. Everything within 30 m hears it.');
+          }
+        });
+      }
       /* A secret door is found, or hidden again, by name: hiding it shuts it,
          because an open door in a wall is no secret. */
       if (here.kind === 'secret') {
@@ -6192,6 +6313,21 @@ export default function BattleMap({
         radio('st-up', 'Up', mkHere.dir === 'up', () => setStairs({ dir: 'up' }))
       ]);
       if (mkHere.to) add('h-stairs-go', 'Go', [radio('st-go', tab === 'play' ? 'Take the stairs' : 'Open that deck', false, () => takeStairs(hereCell))]);
+    }
+    if (mkHere && mkHere.type === 'lever') {
+      // Which gate it works: every gate on the deck, by where it is.
+      const gates = Object.entries(m.doors).filter(([, d]) => d.kind === 'gate').map(([gk]) => gk);
+      if (gates.length) {
+        add('h-lever', 'Works the gate at', gates.slice(0, 12).map((gk) => radio('lv' + gk, gk.replace(',', ', '), mkHere.gate === gk,
+          () => patch({ markers: { ...m.markers, [hereKey]: { ...mkHere, gate: gk } } }))));
+      }
+      if (leverGate(m, hereCell)) add('h-lever-pull', 'Pull', [radio('lv-pull', 'Pull the lever', false, () => {
+        const r = pullLever(m, hereCell);
+        if (!r || r.stuck) { tell('Lever', 'The gate does not move: it is jammed.'); return; }
+        const { gate, raised, ...p } = r;
+        patch({ ...p, contacts: noisePing(m, gate, 'door') });
+        tell('Lever', raised ? 'The gate grinds up.' : 'The gate crashes down.');
+      })]);
     }
     if (mkHere && mkHere.type === 'lamp') {
       const setLamp = (ch) => patch({ markers: { ...m.markers, [hereKey]: { ...mkHere, ...ch } } });
@@ -7287,6 +7423,21 @@ export default function BattleMap({
               </span>
             )}
           </div>
+          <div className="rt-bm-bar">
+            <label className="rt-bm-num" title="Hidden traps in corridors and side rooms, each one asking for an Awareness Test when the party walks in">
+              <span>Hidden traps</span>
+              <input type="number" min={0} max={TRAPS_MAX} value={genTraps} aria-label="Hidden traps"
+                onChange={(e) => setGenTraps(Math.max(0, Math.min(TRAPS_MAX, Math.round(Number(e.target.value)) || 0)))} />
+            </label>
+            <label className="rt-bm-num" title="A line of description for every room, told when the party first sees it">
+              <input type="checkbox" checked={genRooms} onChange={(e) => setGenRooms(e.target.checked)} />
+              <span>Room descriptions</span>
+            </label>
+            <label className="rt-bm-num" title="A barred gate on the way to the far end, and its lever somewhere the party can reach first">
+              <input type="checkbox" checked={genGate} onChange={(e) => setGenGate(e.target.checked)} />
+              <span>Gate and lever</span>
+            </label>
+          </div>
           {ownQuest && (() => {
             // The GM's own quest, being written. Generate lays it as it
             // stands; Save keeps it for next time.
@@ -7851,6 +8002,12 @@ export default function BattleMap({
               them, and the deck left behind is kept as it stands for when they return.
             </span>
           )}
+          {markerType === 'lever' && (
+            <span className="rt-bm-hint">
+              Works a barred gate: it links to the gate nearest it (right-click to pick another). In play a click
+              raises the gate or drops it again. Lay a gate with the Door tool, kind Barred gate.
+            </span>
+          )}
           {markerType === 'lamp' && (
             <span className="rt-bm-hint">
               A light {'\u2014'} 6 squares unless you change it {'\u2014'} that lights only what it can see:
@@ -8186,6 +8343,9 @@ export default function BattleMap({
             <span> · blocked by {blockedText(measurement.blocked)} at {measurement.blocked.x},{measurement.blocked.y}</span>
           )}
           <span>{targetConditions(measurement, measureTo)}</span>
+          {allIn && allIn.light !== 0 && (
+            <span> · <strong>all in {allIn.total >= 0 ? '+' : ''}{allIn.total} to hit</strong></span>
+          )}
         </div>
       )}
 
@@ -8282,15 +8442,36 @@ export default function BattleMap({
             <div key={f.id}>
               <p><strong>{f.name || 'An event'}.</strong> Read this out:</p>
               <p className="rt-bm-scene">{f.scene}</p>
-              <div className="rt-bm-choices" role="group" aria-label={`What does the party do? ${f.name || ''}`}>
-                {f.choices.map((c, i) => (
-                  <button key={i} type="button" className="rt-btn" disabled={!onChange}
-                    title={c.outcome} onClick={() => chooseByHand(f, i)}>{c.label}</button>
-                ))}
-              </div>
+              {(() => {
+                // Put to the crew (votes.js): their picks show on the
+                // buttons, the leader marked; the GM still presses one.
+                const voting = crewVote && crewVote.id === f.id;
+                const t = voting ? voteTally(crewVote) : null;
+                const lead = voting ? voteLeading(crewVote) : null;
+                return (<>
+                  <div className="rt-bm-choices" role="group" aria-label={`What does the party do? ${f.name || ''}`}>
+                    {f.choices.map((c, i) => (
+                      <button key={i} type="button" className={'rt-btn' + (lead === i ? ' rt-bm-lead' : '')} disabled={!onChange}
+                        title={c.outcome + (t && t[i].names.length ? ` \u2014 ${t[i].names.join(', ')}` : '')}
+                        onClick={() => chooseByHand(f, i)}>{c.label}{t ? ` (${t[i].count})` : ''}</button>
+                    ))}
+                  </div>
+                  {onCrewVote && (
+                    <div className="rt-bm-bar">
+                      {voting ? (<>
+                        <span className="rt-bm-hint">The crew is voting on their phones: {crewVote.ballots.length} in. Press a choice to settle it.</span>
+                        <button type="button" className="rt-btn ghost" onClick={() => onCrewVote(null)}>Call off the vote</button>
+                      </>) : (
+                        <button type="button" className="rt-btn ghost" onClick={() => onCrewVote(f)}
+                          title="Each seated player picks on their phone; you see the tally here">Put it to the crew</button>
+                      )}
+                    </div>
+                  )}
+                </>);
+              })()}
             </div>
           ) : (
-            <p key={f.id}><strong>{f.name || 'A trigger'}{f.chosen ? '.' : ' went off.'}</strong>{f.note ? ' ' + f.note : ''}</p>
+            <p key={f.id}><strong>{f.name || 'A trigger'}{f.chosen || f.quiet ? '.' : ' went off.'}</strong>{f.note ? ' ' + f.note : ''}</p>
           )))}
           {onDismissSprung && (
             <button type="button" className="rt-btn ghost" onClick={onDismissSprung}>Dismiss</button>

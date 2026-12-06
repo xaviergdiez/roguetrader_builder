@@ -141,9 +141,10 @@ import {
 } from './encounters.js';
 import {
   createDynasty, joinBridge, leaveBridge, writeBridge, emitEvent, emitGroundEvent, pollBridge,
-  readBridge, assignNpc, unassignNpc, sendMessage, markReady
+  readBridge, assignNpc, unassignNpc, sendMessage, markReady, openCrewVote, castCrewVote, closeCrewVote
 } from './bridge.js';
 import { readyNow } from './ready.js';
+import { readVote, tally as voteTally } from './votes.js';
 import {
   EMPTY as EMPTY_HOMEBREW, normalise as readHomebrew, isEmpty as homebrewEmpty,
   readLocal as readLocalHomebrew, writeLocal as writeLocalHomebrew, forStorage as forStorageHomebrew,
@@ -2030,6 +2031,10 @@ const CSS = `
 .rt-scene.live{box-shadow:inset 3px 0 0 var(--gold-lit);padding-left:8px;}
 .rt-scene .rt-field{flex:1;min-width:160px;}
 .rt-scene-note{width:100%;margin:4px 0;}
+.rt-vote{margin:8px 0 12px;padding:10px 12px;border:1px solid rgba(216,180,254,.55);background:rgba(60,30,90,.35);border-radius:6px;}
+.rt-vote-scene{font-style:italic;margin:4px 0 8px;}
+.rt-vote-choices{display:flex;flex-direction:column;gap:6px;}
+.rt-bm-lead{color:#2ecc71 !important;border-color:#2ecc71 !important;box-shadow:inset 0 0 0 2px #2ecc71;}
 .rt-morale{margin:6px 0 10px;padding:6px 10px;border-left:3px solid #e67e22;background:rgba(230,126,34,.08);}
 .rt-bm-ownquest{margin:4px 0 8px;padding:8px 12px;border-left:4px solid #f1c40f;background:rgba(241,196,15,.06);}
 .rt-bm-ownquest .rt-ta{width:100%;margin:2px 0 6px;min-height:0;height:auto;}
@@ -3520,14 +3525,6 @@ export default function RogueTraderBuilder({ me, cloud }) {
   const triggerHandouts = readHandouts(homebrew && homebrew.handouts).map((h) => ({ id: h.id, name: handoutLabel(h) }));
   // The party's answer to an event card, taken on the map: the card turns
   // into its outcome, and the outcome goes on the record.
-  const onChoice = (f, told) => {
-    if (!told) return;
-    setSprung((prev) => (prev || []).map((x) => (x.id === f.id ? told : x)));
-    gun.say({ kind: 'event', text: `${told.name}.${told.note ? ' ' + told.note : ''}` });
-  };
-  const triggerProps = {
-    cues: triggerCues, handouts: triggerHandouts, onTriggers, sprung, onDismissSprung: () => setSprung(null), onChoice
-  };
   /* THE CURTAIN (Curtain.jsx): black down over the table's screens while a
      scene is changed under them, then up again. With no table screen open
      there is nothing to hide, and the change is simply made. */
@@ -3965,6 +3962,41 @@ export default function RogueTraderBuilder({ me, cloud }) {
   const [fleet, setFleet] = useState([]);          // the GM's NPC ships
   const [combat, setCombat] = useState(EMPTY_COMBAT);
   const gun = useGunnery({ fleet, setFleet, combat, setCombat, blueprint, homebrew, bridgeCode, live: gmOpen || voidWindow });
+  /* THE CREW VOTES (votes.js): an event card put to the table. The GM's
+     screen polls the ship while a vote is open, so the tally on the card
+     moves as the players pick; pressing a choice settles and closes it. */
+  const [crewVote, setCrewVote] = useState(null);
+  useEffect(() => {
+    if (!bridgeCode || !crewVote) return undefined;
+    return pollBridge({
+      code: bridgeCode, getRev: () => 0, intervalMs: 3000,
+      onState: (st) => { if (st && st.ship) setCrewVote(st.ship.vote ? readVote(st.ship.vote) : null); },
+      onError: () => {}
+    });
+  }, [bridgeCode, Boolean(crewVote)]);
+  const onCrewVote = bridgeCode ? (f) => {
+    if (!f) {
+      setCrewVote(null);
+      closeCrewVote({ code: bridgeCode }).catch(() => {});
+      return;
+    }
+    openCrewVote({ code: bridgeCode, id: f.id, title: f.name, scene: f.scene, choices: f.choices.map((c) => c.label) })
+      .then((r) => setCrewVote(r && r.ship && r.ship.vote ? readVote(r.ship.vote) : null))
+      .catch((e) => gun.say({ kind: 'miss', text: 'Vote: ' + e.message }));
+  } : null;
+  const onChoice = (f, told) => {
+    if (!told) return;
+    setSprung((prev) => (prev || []).map((x) => (x.id === f.id ? told : x)));
+    gun.say({ kind: 'event', text: `${told.name}.${told.note ? ' ' + told.note : ''}` });
+    if (crewVote && crewVote.id === f.id && bridgeCode) {
+      setCrewVote(null);
+      closeCrewVote({ code: bridgeCode }).catch(() => {});
+    }
+  };
+  const triggerProps = {
+    cues: triggerCues, handouts: triggerHandouts, onTriggers, sprung, onDismissSprung: () => setSprung(null), onChoice,
+    crewVote, onCrewVote
+  };
   const voidRoster = useMemo(
     () => (gmOpen || voidWindow ? buildVoidRoster({ fleet, combat, blueprint, homebrew }) : []),
     [gmOpen, voidWindow, fleet, combat, blueprint, homebrew]
@@ -9753,6 +9785,38 @@ function BridgePanelBase({ onLore, code, setCode, characterName, charId, shipRol
             </>
           )}
 
+          {/* ---- the crew votes ----
+              An event card the GM put to the table (votes.js): the scene,
+              and a button a choice. Tap to vote, tap another to change it.
+              The GM sees the tally and still makes the call. */}
+          {ship && ship.vote && (() => {
+            const v = readVote(ship.vote);
+            if (!v) return null;
+            const t = voteTally(v);
+            const mineV = v.ballots.find((b) => b.charId === charId);
+            return (
+              <div className="rt-vote" role="region" aria-label="Crew vote">
+                <div className="rt-conds-h">The crew decides {'·'} {v.title}</div>
+                {v.scene ? <p className="rt-vote-scene">{v.scene}</p> : null}
+                <div className="rt-vote-choices">
+                  {v.choices.map((label, i) => (
+                    <button key={i} type="button" className={'rt-opt' + (mineV && mineV.choice === i ? ' on' : '')}
+                      disabled={busy || isGmHere} aria-pressed={Boolean(mineV && mineV.choice === i)}
+                      onClick={() => run(async () => {
+                        const r = await castCrewVote({ code, choice: i });
+                        revRef.current = Number(r.rev) || revRef.current;
+                        if (r.ship) setState((prev) => ({ ...(prev || null), ship: r.ship }));
+                        return r;
+                      })}>
+                      {label} <span className="rt-entry-c">{t[i].count ? `\u00b7 ${t[i].count}` : ''}</span>
+                    </button>
+                  ))}
+                </div>
+                <p className="rt-entry-s">{isGmHere ? 'Settle it on the event card.' : mineV ? 'Your vote is in. Tap another to change it.' : 'Tap your choice. The GM makes the call.'}</p>
+              </div>
+            );
+          })()}
+
           {/* ---- a private word from the GM ----
               Only what is addressed to a character this account holds ever
               reaches here: the server filters every copy. */}
@@ -10871,7 +10935,7 @@ function GmPanelBase({ printCrew = [], onLore, fleet, setFleet, combat, setComba
       {(mapWindow || gmTab !== 'map') && triggerProps.sprung && triggerProps.sprung.length > 0 && (
         <div className="rt-bm-sprung" role="status">
           {triggerProps.sprung.map((f) => (
-            <p key={f.id}><strong>{f.name || 'A trigger'}{f.chosen ? '.' : ' went off.'}</strong>
+            <p key={f.id}><strong>{f.name || 'A trigger'}{f.chosen || f.quiet ? '.' : ' went off.'}</strong>
               {f.scene ? <em> {f.scene}</em> : null}
               {f.note && !f.choices ? ' ' + f.note : ''}
               {f.choices ? ` Their choice: ${f.choices.map((c) => c.label).join(' / ')}. Take it on the map.` : ''}</p>

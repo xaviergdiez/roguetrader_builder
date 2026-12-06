@@ -33,7 +33,11 @@ export const HAZARD_RULES = {
   warp: R('wp', -10, { condition: 'shaken' },
     'House: Difficult (-10) Willpower Test or Shaken; the GM may roll Psychic Phenomena (right-click the rift).'),
   zerog: R('ag', 0, { condition: { id: 'startled', rounds: 1 } },
-    'House: drifting. An Agility Test or only a single Half Action next turn.')
+    'House: drifting. An Agility Test or only a single Half Action next turn.'),
+  promethium: R('ag', 0, { condition: { id: 'prone', rounds: 1 } },
+    'House: slick underfoot. Running or charging across it: an Agility Test or fall Prone.'),
+  flooded: R('ag', 10, { condition: { id: 'startled', rounds: 1 } },
+    'House: knee-deep water, half movement. Running through it: an Ordinary (+10) Agility Test or lose footing.')
 };
 export const ruleFor = (type) => HAZARD_RULES[type] || null;
 export const TEST_NAMES = { ag: 'Agility', t: 'Toughness', wp: 'Willpower', s: 'Strength', per: 'Perception' };

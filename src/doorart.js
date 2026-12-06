@@ -476,12 +476,61 @@ function hiddenArt(ctx, o) {
   ctx.restore();
 }
 
+/* A barred gate: iron bars across the opening in a heavy frame. Down, the
+   bars fill it, and the deck shows between them; raised, only their tips
+   show at the top of the frame. Jammed, they hang crooked. */
+function gateArt(ctx, o) {
+  const { S, D, state, look } = o;
+  const F = o.edge ? D : Math.max(6, S * 0.24);
+  const J = S * 0.1;
+  const inner = S / 2 - J;
+  // The posts either side, in the wall's colour.
+  shadowed(ctx, o, () => {
+    ctx.fillStyle = look.wall;
+    ctx.fillRect(-S / 2, -F / 2, J, F);
+    ctx.fillRect(S / 2 - J, -F / 2, J, F);
+  });
+  slab(ctx, -S / 2, -F / 2, J, F, look.wall);
+  slab(ctx, S / 2 - J, -F / 2, J, F, look.wall);
+  const bars = Math.max(4, Math.round(inner * 2 / Math.max(4, S * 0.12)));
+  const step = (inner * 2) / bars;
+  ctx.lineCap = 'round';
+  if (state === 'open') {
+    // Raised: a rail across the top and stubs, the way through clear.
+    ctx.strokeStyle = '#5a6068';
+    ctx.lineWidth = Math.max(2, S * 0.05);
+    ctx.beginPath(); ctx.moveTo(-inner, -F / 2); ctx.lineTo(inner, -F / 2); ctx.stroke();
+    ctx.lineWidth = Math.max(1.5, S * 0.035);
+    for (let i = 0; i <= bars; i++) {
+      const x = -inner + i * step;
+      ctx.beginPath(); ctx.moveTo(x, -F / 2); ctx.lineTo(x, -F / 2 + F * 0.18); ctx.stroke();
+    }
+    return;
+  }
+  const crooked = state === 'jammed';
+  // Shadow, then iron, then a highlight down each bar.
+  for (const [col, w, dx] of [['rgba(0,0,0,0.55)', 0.06, 1], ['#4a4f57', 0.05, 0], ['rgba(220,225,235,0.55)', 0.015, -0.5]]) {
+    ctx.strokeStyle = col;
+    ctx.lineWidth = Math.max(1, S * w);
+    for (let i = 0; i <= bars; i++) {
+      const x = -inner + i * step + dx;
+      const tilt = crooked ? (i % 2 ? 1 : -1) * F * 0.18 : 0;
+      ctx.beginPath(); ctx.moveTo(x - tilt, -F / 2); ctx.lineTo(x + tilt, F / 2); ctx.stroke();
+    }
+  }
+  // The crossbar.
+  ctx.strokeStyle = '#3d4249';
+  ctx.lineWidth = Math.max(2, S * 0.05);
+  ctx.beginPath(); ctx.moveTo(-inner, 0); ctx.lineTo(inner, 0); ctx.stroke();
+}
+
 const ART = {
   bulkhead: (ctx, o) => bulkheadArt(ctx, o),
   hatch: hatchArt,
   airlock: airlockArt,
   passage: passageArt,
   window: windowArt,
+  gate: gateArt,
   secret: secretArt
 };
 

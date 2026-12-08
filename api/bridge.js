@@ -44,7 +44,7 @@ import {
   addHandout, withdrawHandout, mayReadHandout, handoutImageKey, HANDOUT_IMAGE_TTL,
   authorizeWrite, authorizeEvent,
   newShip, applyPatch, applyWrite, appendLog, redactShip, redactDynasty,
-  mirrorPlayerWounds, authorizeGroundEvent, setReady
+  mirrorPlayerWounds, authorizeGroundEvent, setReady, startVote, voteFor, endVote
 } from "../lib/bridge.js";
 import { applyEvent } from "../src/voidcombat.js";
 import { applyGroundEvent } from "../src/groundcombat.js";
@@ -299,6 +299,22 @@ async function handle(req, res) {
     if (error) return res.status(403).json({ error });
     await redis.set(shipKey(code), next);
     return res.status(200).json({ ship: redactShip(next, { isGm: isGm(dynasty, uid), charIds: charIdsFor(dynasty, uid) }), rev: next.rev });
+  }
+
+  /* ------------------------------ crew votes ------------------------------
+     An event card put to the crew (votes.js). The GM opens and closes it;
+     a seated player casts or changes a ballot. Each is applied here to the
+     ship as it is now, so two players voting at once do not undo each other. */
+
+  if (action === "vote_open" || action === "vote_cast" || action === "vote_close") {
+    const r = action === "vote_open"
+      ? startVote(ship, dynasty, { uid, id: body.id, title: body.title, scene: body.scene, choices: body.choices })
+      : action === "vote_cast"
+        ? voteFor(ship, dynasty, { uid, choice: body.choice })
+        : endVote(ship, dynasty, { uid });
+    if (r.error) return res.status(r.error === "gm_only" || r.error === "not_aboard" ? 403 : 400).json({ error: r.error });
+    await redis.set(shipKey(code), r.ship);
+    return res.status(200).json({ ship: redactShip(r.ship, { isGm: isGm(dynasty, uid), charIds: charIdsFor(dynasty, uid) }), rev: r.ship.rev });
   }
 
   /* --------------------------- a private word ---------------------------

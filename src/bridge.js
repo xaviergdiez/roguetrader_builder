@@ -104,6 +104,11 @@ export const emitEvent = ({ code, event }) => post({ action: 'event', code, even
 // Mark this station done (or not) for the phase the ship is in.
 export const markReady = ({ code, ready = true }) => post({ action: 'ready', code, ready });
 
+// Crew votes on an event card (votes.js): the GM opens and closes, a player casts.
+export const openCrewVote = ({ code, id, title, scene, choices }) => post({ action: 'vote_open', code, id, title, scene, choices });
+export const castCrewVote = ({ code, choice }) => post({ action: 'vote_cast', code, choice });
+export const closeCrewVote = ({ code }) => post({ action: 'vote_close', code });
+
 // Ground combat's own event action — see the comment on it in api/bridge.js
 // for why it isn't a branch of emitEvent(). A player calling this for their
 // own character (event.charId) succeeds; for anyone else's it is refused

@@ -65,6 +65,9 @@ export const NOISE = [
   { id: 'whisper', name: 'Whisper', radiusM: 3 },
   { id: 'footsteps', name: 'Footsteps', radiusM: 8 },
   { id: 'door', name: 'Opening a door', radiusM: 12 },
+  // Forcing or breaking a door open: crowbars, boots, a chainsword through
+  // the lock. Louder than a fight, quieter than a gun.
+  { id: 'forced', name: 'Forcing a door', radiusM: 30 },
   { id: 'melee', name: 'Melee', radiusM: 20 },
   { id: 'silenced', name: 'Silenced shot', radiusM: 25 },
   { id: 'shot', name: 'Gunshot', radiusM: 60 },

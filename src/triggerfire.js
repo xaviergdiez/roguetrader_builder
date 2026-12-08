@@ -83,6 +83,9 @@ export function fireTrigger(map, t) {
 // What the caller is told of a trigger that went off.
 const told = (t) => ({
   id: t.id, name: t.name, note: t.note, cue: t.cue, handout: t.handout,
+  // A trigger that changes nothing (a room's description) tells rather than
+  // goes off.
+  ...(!(t.reveal || t.contacts || t.doors || t.light || t.hazard || t.noise) && !(t.choices && t.choices.length) ? { quiet: true } : {}),
   // An event card asks: the scene and the choices, and the squares a choice
   // lands on.
   ...(t.choices && t.choices.length ? { scene: t.scene, choices: t.choices, cells: t.cells } : {})
@@ -104,12 +107,16 @@ export function springTriggers(prevMap, nextMap) {
   const next = readMap(nextMap);
   if (!next.fog || !anyArmed(next.triggers)) return { map: next, fired: [] };
   const prev = readMap(prevMap);
-  if (!prev.fog) return { map: next, fired: [] };
-  let nowShown = null, wasShown = null;
+  // Fog going down on the deck is the party arriving: what they see from
+  // the starting room counts as first seen (its description is read out);
+  // nobody has stepped anywhere yet.
+  const arriving = !prev.fog;
+  let nowShown = null, wasShown = arriving ? {} : null;
   const due = [];
   for (const t of next.triggers) {
     if (!t.armed || !t.cells.length) continue;
     if (t.when === 'entered') {
+      if (arriving) continue;
       const vp = next.viewpoint, was = prev.viewpoint;
       const moved = vp && (!was || was.x !== vp.x || was.y !== vp.y);
       if (moved && t.cells.includes(cellKey(vp.x, vp.y))) due.push(t);

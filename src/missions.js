@@ -189,6 +189,15 @@ function ends(rooms, floor, rng) {
   return { start, deep, dist, live };
 }
 
+/* Where a party with no quest comes in, and the deck's far end: the same
+   walk a quest makes, for traps and a gate to be laid against. */
+export function arrival(gen, seed = '') {
+  const rooms = questRooms(gen);
+  if (rooms.length < 2) return null;
+  const { start, deep } = ends(rooms, (gen && gen.floor) || {}, rngFrom(`${seed}:arrival`));
+  return { start: parse(start.mid), deep: parse(deep.mid) };
+}
+
 // Rooms picked to be far from the start and from each other: each one the
 // room whose nearest already-picked room is farthest away.
 function spread(live, start, floor, n) {

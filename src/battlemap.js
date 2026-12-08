@@ -528,6 +528,12 @@ export const DOOR_KINDS = [
      holds air and a blast, because it is armourglass, not a gap. */
   { id: 'window', name: 'Viewport', ap: 10, passable: false,
     note: 'Armourglass. Shutters up, seen through but never walked through; shutters down, a wall.' },
+  /* A barred gate: bars, not a leaf. Down, it is seen and shot through (and
+     a blast goes through it) but nobody walks through; raised, it is an open
+     doorway. A lever elsewhere on the deck can work it (see pullLever), or
+     the party can force it. */
+  { id: 'gate', name: 'Barred gate', ap: 14,
+    note: 'Bars. Down: seen and shot through, never walked through. Raised by its lever, or forced with Strength (-20).' },
   /* A secret door is a wall to the table until somebody finds it. The first
      click in play finds it; from then on it opens and shuts like any door. */
   { id: 'secret', name: 'Secret door', ap: 8, hidden: true,
@@ -538,7 +544,10 @@ export const DOOR_KINDS = [
 // Can somebody walk through it, here and now?
 export const doorPassable = (d) => Boolean(d) && d.state === 'open' && d.kind !== 'window';
 // Does it hold air and a blast? A shut door does, and a viewport always does.
-export const doorSeals = (d) => Boolean(d) && (doorBlocks(d.state) || d.kind === 'window');
+// A gate never does: it is bars.
+export const doorSeals = (d) => Boolean(d) && d.kind !== 'gate' && (doorBlocks(d.state) || d.kind === 'window');
+// Does it stop sight? A shut door does; a gate's bars never do.
+export const doorBlinds = (d) => Boolean(d) && d.kind !== 'gate' && doorBlocks(d.state);
 // Is it still a wall to the players?
 export const doorHidden = (d) => Boolean(d) && d.kind === 'secret' && !d.found;
 export const doorKindById = (id) =>
@@ -704,8 +713,67 @@ export const HAZARD_TYPES = [
     note: 'The veil is torn. Right-click it to roll Phenomena or Perils, spread it, or seal it; the GM sets the toll on anyone who lingers.' },
   // Gravity has failed. The rules for it are the GM's: this says where.
   { id: 'zerog', name: 'Zero gravity', colour: '#9fd8ff', condition: null,
-    note: 'The gravity plating is dead. Movement is a drift and stopping takes an Agility Test, as the GM rules.' }
+    note: 'The gravity plating is dead. Movement is a drift and stopping takes an Agility Test, as the GM rules.' },
+  /* Two that wait for something else (combineHazards): a fuel slick that
+     burns when fire reaches it, and standing water that carries a current. */
+  { id: 'promethium', name: 'Promethium slick', colour: '#8a6d3b', condition: null,
+    note: 'Spilt fuel, slippery underfoot (Agility to run). Fire touching it sets the whole slick alight.' },
+  { id: 'flooded', name: 'Flooded deck', colour: '#2f7fbf', condition: null,
+    note: 'Knee-deep water: half movement. A live current touching it electrifies all of it.' }
 ];
+
+/* HAZARDS THAT MEET. Fire that touches a promethium slick sets the whole
+   connected slick burning; a live current that touches flooded deck runs
+   through all the water joined to it. Worked out to the end at once, so a
+   slick that burns into water carries nothing, and a burning slick that
+   runs into another slick lights that one too. Returns the hazards after,
+   and what happened, for the table to be told. */
+export const HAZARD_MEETINGS = [
+  { from: 'fire', into: 'promethium', becomes: 'fire', says: 'The promethium goes up' },
+  { from: 'electrical', into: 'flooded', becomes: 'electrical', says: 'The current runs through the water' }
+];
+export function combineHazards(hazards, floor = null) {
+  const out = { ...(hazards || {}) };
+  const events = [];
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const rule of HAZARD_MEETINGS) {
+      const seeds = Object.keys(out).filter((k) => out[k] === rule.from);
+      const caught = new Set();
+      const queue = [];
+      for (const k of seeds) {
+        const [x, y] = k.split(',').map(Number);
+        for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+          const n = cellKey(x + dx, y + dy);
+          if (out[n] === rule.into && !caught.has(n)) { caught.add(n); queue.push(n); }
+        }
+      }
+      for (let i = 0; i < queue.length; i++) {
+        const [x, y] = queue[i].split(',').map(Number);
+        for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+          const n = cellKey(x + dx, y + dy);
+          if (out[n] === rule.into && !caught.has(n) && (!floor || floor[n])) { caught.add(n); queue.push(n); }
+        }
+      }
+      if (caught.size) {
+        for (const k of caught) out[k] = rule.becomes;
+        events.push({ says: rule.says, squares: caught.size, becomes: rule.becomes });
+        changed = true;
+      }
+    }
+  }
+  return { hazards: out, events };
+}
+
+/* THE SHOT, ALL IN: range, a marked target, and the light the target stands
+   in, as one modifier to read off the table. null out of range. */
+export function shotTotal(map, shot, to, lightMods = {}) {
+  if (!shot || shot.total === null || shot.total === undefined) return null;
+  const lit = lightAt(map, to);
+  const light = (lit.situationIds || []).reduce((n, id) => n + (Number(lightMods[id]) || 0), 0);
+  return { range: shot.mod, marked: shot.marked || 0, light, lightName: lit.name, total: shot.total + light };
+}
 export const hazardById = (id) => HAZARD_TYPES.find((h) => h.id === id) || null;
 
 /* ---------------------------- obscuring terrain ----------------------------
@@ -755,7 +823,9 @@ export const MARKER_TYPES = [
   { id: 'lamp', name: 'Lamp (point light)', colour: '#ffd59a' },
   // A way to another deck: stairs, a lift, a ladder shaft. `to` names the
   // deck it leads to. See stairsOut and arriveFrom.
-  { id: 'stairs', name: 'Stairs / lift to another deck', colour: '#c9a227' }
+  { id: 'stairs', name: 'Stairs / lift to another deck', colour: '#c9a227' },
+  // Works a barred gate: `gate` names the gate's square. See pullLever.
+  { id: 'lever', name: 'Lever (works a gate)', colour: '#b0bec5' }
 ];
 // A lamp's reach in squares, and the warm light it gives unless told.
 export const LAMP_RADIUS = 6;
@@ -1032,6 +1102,7 @@ export function readMap(m) {
         rec.rangeM = Number.isFinite(r) && r > 0 ? Math.min(1000, Math.round(r)) : TURRET_WEAPON.rangeM;
       }
       if (rec.type === 'vent') rec.pair = typeof v.pair === 'string' && v.pair ? v.pair.slice(0, 24) : null;
+      if (rec.type === 'lever') rec.gate = typeof v.gate === 'string' && parseKey(v.gate) ? v.gate : null;
       if (rec.type === 'stairs') {
         rec.to = typeof v.to === 'string' && /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(v.to) ? v.to : null;
         rec.dir = v.dir === 'up' ? 'up' : 'down';
@@ -1390,7 +1461,8 @@ export function openReach(map, from) {
       out.add(k);
       const d = m.doors[k];
       // A shut door is seen from the side you are on and goes no further.
-      if (!d || d.state === 'open') queue.push({ x, y });
+      // Through a gate's bars the party sees on.
+      if (!d || !doorBlinds(d)) queue.push({ x, y });
     }
   }
   return out;
@@ -1977,6 +2049,62 @@ export function startPlay(map) {
    on that side from then on: a door shut behind them hides the way they came,
    not the room they are in. A door that only re-opens somewhere already seen
    leaves the party where they were. */
+/* What a room shows, with what is seen through the bars of any gate in its
+   walls: the room beyond a lowered gate comes into view with the room the
+   party is in, though nobody can walk there yet. One gate deep. */
+export function seenThroughGates(map, cells) {
+  const m = readMap(map);
+  const out = [...cells];
+  const have = new Set(cells.map((c) => cellKey(c.x, c.y)));
+  for (const c of cells) {
+    const d = m.doors[cellKey(c.x, c.y)];
+    if (!d || d.kind !== 'gate' || d.state === 'open') continue;
+    for (const b of regionsAroundDoor(m, c)) {
+      const k = cellKey(b.x, b.y);
+      if (!have.has(k)) { have.add(k); out.push(b); }
+    }
+  }
+  return out;
+}
+
+/* LEVERS AND GATES. A lever names the gate it works; pulling it raises the
+   gate, or lowers it again, through playDoor, so the fog and the way back
+   behave exactly as a hand on any door would. A jammed gate does not move:
+   the lever is pulled and nothing happens, which the table hears. */
+export function leverGate(map, pos) {
+  const m = readMap(map);
+  if (!pos) return null;
+  const mk = m.markers[cellKey(pos.x, pos.y)];
+  if (!mk || mk.type !== 'lever' || !mk.gate) return null;
+  const d = m.doors[mk.gate];
+  return d && d.kind === 'gate' ? parseKey(mk.gate) : null;
+}
+
+export function pullLever(map, pos) {
+  const m = readMap(map);
+  const g = leverGate(m, pos);
+  if (!g) return null;
+  const d = m.doors[cellKey(g.x, g.y)];
+  if (d.state === 'jammed') return { stuck: true, gate: g };
+  const p = playDoor(m, g, d.state === 'open' ? 'closed' : 'open');
+  return p ? { ...p, gate: g, raised: d.state !== 'open' } : null;
+}
+
+// The gate nearest a square, for a lever just placed: the one it works
+// unless the GM picks another.
+export function nearestGate(map, pos) {
+  const m = readMap(map);
+  if (!pos) return null;
+  let best = null, bestD = Infinity;
+  for (const [k, d] of Object.entries(m.doors)) {
+    if (d.kind !== 'gate') continue;
+    const p = parseKey(k);
+    const dd = Math.hypot(p.x - pos.x, p.y - pos.y);
+    if (dd < bestD) { best = k; bestD = dd; }
+  }
+  return best;
+}
+
 export function playDoor(map, pos, to = null) {
   const m = readMap(map);
   if (!pos) return null;
@@ -2011,7 +2139,7 @@ export function playDoor(map, pos, to = null) {
 
   const opened = { ...m, doors };
   const explored = { ...m.explored };
-  for (const c of regionAt(opened, pos)) explored[cellKey(c.x, c.y)] = true;
+  for (const c of seenThroughGates(opened, regionAt(opened, pos))) explored[cellKey(c.x, c.y)] = true;
   patch.explored = explored;
 
   if (m.viewpoint) {
@@ -2693,7 +2821,7 @@ export function sightSegments(map) {
   }
   const segments = joinEdges(h, v);
   for (const [k, d] of Object.entries(m.doors)) {
-    if (!floor[k] || !doorBlocks(d.state)) continue;
+    if (!floor[k] || !doorBlinds(d)) continue;
     const [x, y] = k.split(',').map(Number);
     const line = doorLine(m, x, y);
     if (line) segments.push(line);
@@ -2941,7 +3069,7 @@ function walkLine(m, from, to, { sight = true } = {}) {
     if (x === from.x && y === from.y) continue;
     const door = m.doors[k];
     // Sight goes through an open viewport; a blast or a flame does not.
-    if (door && (sight ? doorBlocks(door.state) : doorSeals(door))) {
+    if (door && (sight ? doorBlinds(door) : doorSeals(door))) {
       return { x, y, reason: 'door', state: door.state, kind: door.kind, hidden: doorHidden(door) };
     }
     // Cover that stands head-high stops the lane; a railing does not, which

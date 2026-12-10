@@ -2,6 +2,15 @@
 
      node tools/props-prompt.mjs <theme-id>          # e.g. enginarium
      node tools/props-prompt.mjs                     # lists the grounds still borrowing
+     node tools/props-prompt.mjs --environment chapel --condition derelict
+     node tools/props-prompt.mjs enginarium --environment woodland
+     node tools/props-prompt.mjs --describe "a flooded cargo hold, rusted plate"
+
+   --environment, --condition and --describe work as they do in
+   tools/fixtures-prompt.mjs. With a theme, an environment or a description
+   given on the command line dresses the sheet instead of the theme's own
+   words (a description leads in buildSpritesPrompt, so the theme's is left
+   out); a condition is added to whichever is used.
 
    Sixteen props (doors, a hatch, barriers, crates, machinery, a pillar, fire,
    gas, current, smoke, foliage, a grate, a low wall) in one 4x4 image, made of
@@ -14,8 +23,29 @@ import { buildSpritesPrompt } from '../lib/mapprompt.js';
 import { MAP_THEMES } from '../src/battlemap.js';
 import { SHEET_FOR_THEME, TOKENS_BORROWED } from '../src/spritesheet.js';
 
-const id = process.argv[2];
+const args = process.argv.slice(2);
+const flag = (name) => {
+  const i = args.indexOf('--' + name);
+  return i >= 0 && args[i + 1] ? args[i + 1] : undefined;
+};
+const positional = args.filter((a, i) => !a.startsWith('--') && !(i > 0 && args[i - 1].startsWith('--')));
+const environment = flag('environment');
+const condition = flag('condition');
+const describe = flag('describe');
+const id = positional[0];
 const theme = MAP_THEMES.find((t) => t.id === id);
+const themeWords = theme ? `${theme.subtitle.toLowerCase()}; ${theme.desc.replace(/[.\s]+$/, '')}` : undefined;
+if (environment || condition || describe) {
+  if (id && !theme) { console.error(`No ground called ${id}.`); process.exit(1); }
+  // What the command line names leads; the theme's words only fill in when
+  // nothing else describes the place.
+  console.log(buildSpritesPrompt({
+    describe: describe || (environment ? undefined : themeWords),
+    environment,
+    condition
+  }));
+  process.exit(0);
+}
 if (!theme) {
   console.log('Grounds still wearing another’s props, and their sheet files:');
   for (const [t, lender] of Object.entries(TOKENS_BORROWED)) {
@@ -23,4 +53,4 @@ if (!theme) {
   }
   process.exit(id ? 1 : 0);
 }
-console.log(buildSpritesPrompt({ describe: `${theme.subtitle.toLowerCase()}; ${theme.desc.replace(/[.\s]+$/, "")}` }));
+console.log(buildSpritesPrompt({ describe: themeWords }));

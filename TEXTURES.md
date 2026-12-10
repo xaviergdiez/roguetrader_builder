@@ -206,6 +206,16 @@ Worked examples for the environments to come:
 | Desert | wind-scoured desert hardpan and drift sand | ridged dunes, cracked pan, half-buried ferrocrete debris, dust over an old roadway |
 | Ice | glacial ice sheet over frozen rock | pressure ridges, meltwater refrozen in sheets, snow drift in the lee of buried wreckage |
 | Hive city | hive-bottom street level, stained rockcrete and steel plate | drainage grates, pipework, fused cabling, refuse packed into the gutters, flickering sodium stain |
+| Woodland | temperate woodland floor, leaf mould and moss over dark loam | fallen branches, exposed roots, fern clumps, toadstools, a moss-covered ferrocrete marker stone |
+| Chapel | worn grey flagstones of an Imperial chapel floor, polished smooth by pilgrims | candle wax drips, incense ash, cracked plain tomb slabs set flush, a worn brass inlay band |
+
+Not every place is a ground. A ground has to tile under rotation and
+mirroring (see "How a floor is drawn over"), so anything with a side to it
+cannot be one: a shoreline turned a quarter is a chequerboard of beaches. Lay
+a coast as two grounds side by side (water against sand), or upload a
+finished coastal map as a picture floor. Finished battle maps from elsewhere
+are not tiles either, however good: they go in through **Ground → Upload a
+floor…**, and **Find the walls in the picture** reads their walls.
 
 Planetside themes are worth saying out loud: the tile and bulkhead tools
 still work on them, but a "wall" there is terrain and a "bulkhead" is a

@@ -29,6 +29,10 @@ import {
 import {
   deckMoves, MOTION_FRAME_MS, VIDEO_FRAME_MS, MOTION_MAX_SQUARES, rainStreaks, drift, flicker, sparkArc, rush
 } from './motion.js';
+import {
+  FX_COLOURS, fxFamily, laneFx, coneEmbers, coneSmoke, coneBreath, blastSparks, shockRings, blastSmoke,
+  warpMotes, warpRing, meleeSweep, ringCrackle, shieldSweep, shieldRipple
+} from './overlayfx.js';
 import { putLocalFile, getLocalFile } from './localfiles.js';
 import {
   AREA_COLOURS, areaColour, newArea, areaById, areaAt, paintArea, updateArea, removeArea, labelCell, areasForTable
@@ -978,6 +982,114 @@ function drawBeam(ctx, x1, y1, x2, y2, rgb, weight = 1) {
   ctx.restore();
 }
 
+
+/* THE MOTION INSIDE A TEMPLATE (overlayfx.js): drawn over the template art
+   and under everything the table must still read (what it catches, the range
+   rings, the firing square), clipped by the caller to the squares the effect
+   truly reaches. Light is added ('lighter'), so embers glow on a lit deck
+   instead of painting over it; smoke is laid normally, so it darkens. */
+function drawParticles(ctx, cx, cy, parts, colourOf) {
+  ctx.save();
+  ctx.globalCompositeOperation = 'lighter';
+  for (const part of parts) {
+    ctx.fillStyle = colourOf(part);
+    // A faint halo first, so a spark glows rather than sitting as a dot.
+    ctx.globalAlpha = 0.22;
+    ctx.beginPath();
+    ctx.arc(cx + part.x, cy + part.y, part.r * 2.6, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.globalAlpha = 1;
+    ctx.beginPath();
+    ctx.arc(cx + part.x, cy + part.y, part.r, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.restore();
+}
+function drawSmoke(ctx, cx, cy, puffs, rgb = '70,70,76') {
+  ctx.save();
+  for (const p of puffs) {
+    const g = ctx.createRadialGradient(cx + p.x, cy + p.y, 0, cx + p.x, cy + p.y, p.r);
+    g.addColorStop(0, `rgba(${rgb},${p.alpha.toFixed(3)})`);
+    g.addColorStop(1, `rgba(${rgb},0)`);
+    ctx.fillStyle = g;
+    ctx.beginPath(); ctx.arc(cx + p.x, cy + p.y, p.r, 0, Math.PI * 2); ctx.fill();
+  }
+  ctx.restore();
+}
+const emberColour = (warp, t) => (part) => warp
+  ? `rgba(${warpRgb(t * 1000, part.band || 0)},${(part.alpha * 0.9).toFixed(3)})`
+  : `rgba(255,${Math.round(120 + part.hot * 120)},${Math.round(30 + part.hot * 90)},${part.alpha.toFixed(3)})`;
+
+/* What runs down a shot's lane (laneFx): pulses, bolts, tracer, a round and
+   its trail, in the weapon's own colours. `rgb` overrides the family's for
+   warp-work, whose colour shifts with time. */
+function drawLaneFx(ctx, x1, y1, x2, y2, fx, colours) {
+  const len = Math.hypot(x2 - x1, y2 - y1) || 1;
+  const ux = (x2 - x1) / len, uy = (y2 - y1) / len;
+  const at = (u, off = 0) => [x1 + (x2 - x1) * u - uy * off, y1 + (y2 - y1) * u + ux * off];
+  ctx.save();
+  // Smoke first, laid normally: it darkens what is behind it.
+  for (const p of fx.puffs) {
+    const [x, y] = at(p.u, p.off);
+    const g = ctx.createRadialGradient(x, y, 0, x, y, p.r);
+    g.addColorStop(0, `rgba(80,80,86,${p.alpha.toFixed(3)})`);
+    g.addColorStop(1, 'rgba(80,80,86,0)');
+    ctx.fillStyle = g;
+    ctx.beginPath(); ctx.arc(x, y, p.r, 0, Math.PI * 2); ctx.fill();
+  }
+  ctx.globalCompositeOperation = 'lighter';
+  ctx.lineCap = 'round';
+  if (fx.flicker) {
+    // The whole lane glows, harder and softer: heat, not a projectile.
+    ctx.strokeStyle = `rgba(${colours.glow},${(0.18 + 0.3 * fx.flicker).toFixed(3)})`;
+    ctx.lineWidth = 9 + 6 * fx.flicker;
+    ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke();
+  }
+  for (const s of fx.streaks) {
+    const [hx, hy] = at(s.u);
+    const tail = Math.min(s.len, len * s.u);
+    const tx = hx - ux * tail, ty = hy - uy * tail;
+    const g = ctx.createLinearGradient(tx, ty, hx, hy);
+    g.addColorStop(0, `rgba(${colours.glow},0)`);
+    g.addColorStop(1, `rgba(${colours.core},${s.alpha.toFixed(3)})`);
+    ctx.strokeStyle = g;
+    ctx.lineWidth = s.w * 2.2;
+    ctx.globalAlpha = 0.35;
+    ctx.beginPath(); ctx.moveTo(tx, ty); ctx.lineTo(hx, hy); ctx.stroke();
+    ctx.globalAlpha = 1;
+    ctx.lineWidth = s.w;
+    ctx.beginPath(); ctx.moveTo(tx, ty); ctx.lineTo(hx, hy); ctx.stroke();
+  }
+  for (const h of fx.heads) {
+    const [x, y] = at(h.u);
+    const g = ctx.createRadialGradient(x, y, 0, x, y, h.r * 2.4);
+    g.addColorStop(0, `rgba(255,255,255,${h.alpha.toFixed(3)})`);
+    g.addColorStop(0.35, `rgba(${colours.core},${(h.alpha * 0.9).toFixed(3)})`);
+    g.addColorStop(1, `rgba(${colours.glow},0)`);
+    ctx.fillStyle = g;
+    ctx.beginPath(); ctx.arc(x, y, h.r * 2.4, 0, Math.PI * 2); ctx.fill();
+  }
+  for (const p of fx.sparks) {
+    const [x, y] = at(p.u, p.off);
+    ctx.fillStyle = `rgba(${colours.core},${p.alpha.toFixed(3)})`;
+    ctx.beginPath(); ctx.arc(x, y, p.r, 0, Math.PI * 2); ctx.fill();
+  }
+  ctx.restore();
+}
+
+/* Shockwaves running out from a blast's centre. */
+function drawShockRings(ctx, cx, cy, rings, rgb = '255,210,150') {
+  ctx.save();
+  ctx.globalCompositeOperation = 'lighter';
+  for (const r of rings) {
+    if (r.r <= 0) continue;
+    ctx.strokeStyle = `rgba(${rgb},${r.alpha.toFixed(3)})`;
+    ctx.lineWidth = r.w;
+    ctx.beginPath(); ctx.arc(cx, cy, r.r, 0, Math.PI * 2); ctx.stroke();
+  }
+  ctx.restore();
+}
+
 /* Confines a template's artwork to the squares it actually reaches. Without
    this the smooth shape is drawn over walls and sealed bulkheads while the
    trimmed cell list says otherwise — and the artwork is what the table
@@ -1012,7 +1124,7 @@ function drawSpread(ctx, x1, y1, x2, y2) {
 
 /* Automatic fire: a handful of tracers that do not all go to the same place,
    because that is the whole difference between a burst and a shot. */
-function drawBurst(ctx, x1, y1, x2, y2) {
+function drawBurst(ctx, x1, y1, x2, y2, rgb = '168,130,255') {
   const a = Math.atan2(y2 - y1, x2 - x1);
   const n = ctx.canvas ? 3 : 3;
   for (let i = 0; i < n; i++) {
@@ -1020,19 +1132,19 @@ function drawBurst(ctx, x1, y1, x2, y2) {
     const ex = x2 + Math.cos(a + Math.PI / 2) * off * 1.6;
     const ey = y2 + Math.sin(a + Math.PI / 2) * off * 1.6;
     drawBeam(ctx, x1 + Math.cos(a + Math.PI / 2) * off * 0.25,
-      y1 + Math.sin(a + Math.PI / 2) * off * 0.25, ex, ey, '168,130,255', 0.7);
+      y1 + Math.sin(a + Math.PI / 2) * off * 0.25, ex, ey, rgb, 0.7);
   }
 }
 
 /* A thrown weapon arcs. Drawn as a curve rather than a line so nobody reads
    a grenade as something that needs a clear lane at head height. */
-function drawLob(ctx, x1, y1, x2, y2) {
+function drawLob(ctx, x1, y1, x2, y2, rgb = '168,130,255') {
   const mx = (x1 + x2) / 2, my = (y1 + y2) / 2;
   const a = Math.atan2(y2 - y1, x2 - x1);
   const lift = Math.max(8, Math.hypot(x2 - x1, y2 - y1) * 0.22);
   const cx = mx + Math.cos(a - Math.PI / 2) * lift;
   const cy = my + Math.sin(a - Math.PI / 2) * lift;
-  ctx.strokeStyle = 'rgba(168,130,255,0.85)';
+  ctx.strokeStyle = `rgba(${rgb},0.85)`;
   ctx.lineWidth = 2;
   ctx.setLineDash([6, 4]);
   ctx.beginPath();
@@ -1075,8 +1187,8 @@ function drawShot(ctx, px, from, to, blocked, style = {}) {
        shotgun, an autocannon and a thrown grenade all put the same neat line
        across the deck, which is the one thing none of them does. */
     if (style.scatter) { drawSpread(ctx, x1, y1, x2, y2); return; }
-    if (style.burst) { drawBurst(ctx, x1, y1, x2, y2); return; }
-    if (style.thrown) { drawLob(ctx, x1, y1, x2, y2); return; }
+    if (style.burst) { drawBurst(ctx, x1, y1, x2, y2, style.rgb || undefined); return; }
+    if (style.thrown) { drawLob(ctx, x1, y1, x2, y2, style.rgb || undefined); return; }
     drawBeam(ctx, x1, y1, x2, y2, style.rgb || (style.heavy ? '255,170,80' : '168,130,255'),
       style.heavy ? 2 : style.accurate ? 0.6 : 1);
     if (style.accurate) {
@@ -3227,6 +3339,9 @@ export default function BattleMap({
   }, [m.markers]);
   const warpInHand = mode === 'overlay' && Boolean(origin) && Boolean(weapon)
     && weapon.power === 'psy' && !weapon.fire;
+  /* A weapon template in hand moves too (overlayfx.js): embers in the cone,
+     sparks in the blast and down the lane. Same redraw loop, same rate. */
+  const overlayInHand = mode === 'overlay' && Boolean(origin) && Boolean(weapon) && m.motion !== false;
   /* AND THE DECK ITSELF, when it has something that moves (motion.js) or a
      video for a floor. Each at the rate it needs: a video near its own,
      rain and smoke at twenty frames, the warp at fifteen. */
@@ -3236,11 +3351,11 @@ export default function BattleMap({
   // window's own frames when GSAP cannot be had.
   useEffect(() => {
     if (reducedMotion) return undefined;
-    const warp = warpOnDeck || warpInHand;
+    const warp = warpOnDeck || warpInHand || overlayInHand;
     if (!warp && !moving && !videoUp) return undefined;
     const every = videoUp ? VIDEO_FRAME_MS : moving ? MOTION_FRAME_MS : 66;
     return runFrames(win || window, every, () => drawRef.current());
-  }, [warpOnDeck, warpInHand, moving, videoUp, reducedMotion, win]);
+  }, [warpOnDeck, warpInHand, overlayInHand, moving, videoUp, reducedMotion, win]);
 
   /* What moves on the deck, drawn over the squares in view (see motion.js).
      Rain falls wherever the deck is lit by rain and not painted otherwise;
@@ -4506,6 +4621,10 @@ export default function BattleMap({
     // 7. THE OVERLAYS — the reason this is worth proj at all.
     if (overlay) {
       const ox = origin.x * px + px / 2, oy = origin.y * px + px / 2;
+      // The template's motion (overlayfx.js), unless the deck's motion is off
+      // or the viewer asked for less of it. One clock for the whole frame.
+      const fxOn = !reducedMotion && m.motion !== false;
+      const fxT = performance.now() / 1000;
 
       // Dead ground first, so everything else paints over it: what cannot be
       // seen from the firing square is dimmed rather than hidden, because
@@ -4534,20 +4653,68 @@ export default function BattleMap({
 
       if (overlay.aura.length) {
         clipToCells(ctx, overlay.auraClip.length ? overlay.auraClip : overlay.aura, px,
-          () => drawShield(ctx, ox, oy, inSquares(weapon.auraM)));
+          () => {
+            drawShield(ctx, ox, oy, inSquares(weapon.auraM));
+            if (fxOn) {
+              // A bright band sweeping across the field, and a ripple running
+              // out from its bearer.
+              const r = inSquares(weapon.auraM);
+              const sx = ox + shieldSweep(fxT) * r;
+              const g = ctx.createLinearGradient(sx - r * 0.25, oy, sx + r * 0.25, oy);
+              g.addColorStop(0, 'rgba(0,229,255,0)');
+              g.addColorStop(0.5, 'rgba(160,240,255,0.20)');
+              g.addColorStop(1, 'rgba(0,229,255,0)');
+              ctx.fillStyle = g;
+              ctx.beginPath(); ctx.arc(ox, oy, r, 0, Math.PI * 2); ctx.fill();
+              const rip = shieldRipple(fxT);
+              drawShockRings(ctx, ox, oy, [{ r: r * rip.at, w: Math.max(1.5, px * 0.06), alpha: rip.alpha }], '120,230,255');
+            }
+          });
       }
       if (overlay.cone.length && target) {
-        clipToCells(ctx, overlay.coneClip.length ? overlay.coneClip : overlay.cone, px, () => drawCone(
-          ctx, ox, oy,
-          Math.atan2(target.y - origin.y, target.x - origin.x),
-          inSquares(weapon.range),
-          ((weapon.coneDeg || coneAngle) / 2) * Math.PI / 180,
-          weapon.power === 'psy' && !weapon.fire
-        ));
+        clipToCells(ctx, overlay.coneClip.length ? overlay.coneClip : overlay.cone, px, () => {
+          const aim = Math.atan2(target.y - origin.y, target.x - origin.x);
+          const half = ((weapon.coneDeg || coneAngle) / 2) * Math.PI / 180;
+          const warp = weapon.power === 'psy' && !weapon.fire;
+          // The fill breathes while it is held, like a flame, not a decal.
+          ctx.save();
+          if (fxOn) ctx.globalAlpha = coneBreath(fxT);
+          drawCone(ctx, ox, oy, aim, inSquares(weapon.range), half, warp);
+          ctx.restore();
+          if (fxOn) {
+            const reach = inSquares(weapon.range);
+            if (!warp) drawSmoke(ctx, ox, oy, coneSmoke(aim, half, reach, fxT));
+            drawParticles(ctx, ox, oy, coneEmbers(aim, half, reach, fxT), emberColour(warp, fxT));
+          }
+        });
       }
       // A power bursting round the psyker: the blast art, centred on them.
       if (overlay.burst.length) {
-        clipToCells(ctx, overlay.burstClip, px, () => drawBlast(ctx, ox, oy, inSquares(weapon.burstM)));
+        clipToCells(ctx, overlay.burstClip, px, () => {
+          drawBlast(ctx, ox, oy, inSquares(weapon.burstM));
+          if (fxOn) {
+            const r = inSquares(weapon.burstM);
+            const warp = weapon.power === 'psy' && !weapon.fire;
+            if (warp) {
+              // Warp-work turns rather than flies: motes on their orbits and
+              // a broken ring wheeling round the edge.
+              drawParticles(ctx, ox, oy, warpMotes(r, fxT), emberColour(true, fxT));
+              const wr = warpRing(fxT);
+              ctx.save();
+              ctx.globalCompositeOperation = 'lighter';
+              ctx.strokeStyle = `rgba(${warpRgb(fxT * 1000, 3)},${(0.55 * wr.pulse).toFixed(3)})`;
+              ctx.lineWidth = Math.max(2, px * 0.07);
+              for (let i = 0; i < wr.arcs; i++) {
+                const a0 = wr.rot + (i / wr.arcs) * Math.PI * 2;
+                ctx.beginPath(); ctx.arc(ox, oy, r * 0.94, a0, a0 + (Math.PI * 2 / wr.arcs) * 0.55); ctx.stroke();
+              }
+              ctx.restore();
+            } else {
+              drawShockRings(ctx, ox, oy, shockRings(r, fxT));
+              drawParticles(ctx, ox, oy, blastSparks(r, fxT), emberColour(false, fxT));
+            }
+          }
+        });
       }
       // A wall of warp-fire along a line: the caught squares lit, and a
       // burning seam down the middle of them so it reads as one wall.
@@ -4569,16 +4736,24 @@ export default function BattleMap({
         const rgb = weapon.fire ? '255,140,40' : warpRgb(performance.now());
         const gl = ctx.createRadialGradient(ox, oy, px * 0.2, ox, oy, px * 0.95);
         gl.addColorStop(0, `rgba(${rgb},0)`);
-        gl.addColorStop(0.6, `rgba(${rgb},0.55)`);
+        gl.addColorStop(0.6, `rgba(${rgb},${fxOn ? (0.4 + 0.25 * warpRing(fxT).pulse).toFixed(3) : '0.55'})`);
         gl.addColorStop(1, `rgba(${rgb},0)`);
         ctx.fillStyle = gl;
         ctx.beginPath(); ctx.arc(ox, oy, px * 0.95, 0, Math.PI * 2); ctx.fill();
       }
       if (overlay.blast.length && target) {
-        clipToCells(ctx, overlay.blastClip.length ? overlay.blastClip : overlay.blast, px, () => drawBlast(
-          ctx, target.x * px + px / 2, target.y * px + px / 2,
-          inSquares(weapon.blastM)
-        ));
+        clipToCells(ctx, overlay.blastClip.length ? overlay.blastClip : overlay.blast, px, () => {
+          const bx = target.x * px + px / 2, by = target.y * px + px / 2;
+          drawBlast(ctx, bx, by, inSquares(weapon.blastM));
+          if (fxOn) {
+            // A held blast keeps going off: the shockwave running out, debris
+            // thrown and smoke hanging over the crater.
+            const r = inSquares(weapon.blastM);
+            drawSmoke(ctx, bx, by, blastSmoke(r, fxT));
+            drawShockRings(ctx, bx, by, shockRings(r, fxT));
+            drawParticles(ctx, bx, by, blastSparks(r, fxT), emberColour(false, fxT));
+          }
+        });
       }
 
       // What it catches, ringed: the contacts the party knows of (and, on the
@@ -4629,6 +4804,27 @@ export default function BattleMap({
         ctx.beginPath();
         ctx.arc(ox, oy, (weapon.reachM / (m.metresPerSquare || 1)) * px + px * 0.42, 0, Math.PI * 2);
         ctx.stroke();
+        if (fxOn) {
+          // The reach swept, like a blade drawn round its bearer; a power
+          // weapon's field crackles on the ring as it goes.
+          const rr = (weapon.reachM / (m.metresPerSquare || 1)) * px + px * 0.42;
+          const sw = meleeSweep(fxT);
+          const rgb = overlay.reaches === false ? '231,76,60' : '190,255,150';
+          ctx.save();
+          ctx.globalCompositeOperation = 'lighter';
+          ctx.lineCap = 'round';
+          for (let k = 0; k < 6; k++) {
+            ctx.strokeStyle = `rgba(${rgb},${(0.6 * (1 - k / 6)).toFixed(3)})`;
+            ctx.lineWidth = Math.max(2, px * 0.1) * (1 - k / 8);
+            ctx.beginPath();
+            ctx.arc(ox, oy, rr, sw.angle - (sw.width / 6) * (k + 1), sw.angle - (sw.width / 6) * k);
+            ctx.stroke();
+          }
+          ctx.restore();
+          if (/power|shock|force|thunder|witch|fusion|agoniser|rad /i.test(weapon.name || '')) {
+            drawParticles(ctx, ox, oy, ringCrackle(rr, fxT), (p) => `rgba(160,220,255,${p.alpha.toFixed(3)})`);
+          }
+        }
       }
       if (overlay.kind === 'bolt' && Number.isFinite(weapon.reachM) && weapon.reachM > 0) {
         ctx.strokeStyle = overlay.reaches === false ? 'rgba(231,76,60,0.85)'
@@ -4645,13 +4841,26 @@ export default function BattleMap({
           // A power or a gaze is a stream of the warp, not a round: its own
           // colour, so nobody reads a psychic bolt as a lasgun shot.
           rgb: weapon.power === 'nav' ? '120,255,200'
-            : weapon.power === 'psy' ? (weapon.fire ? '255,140,40' : warpRgb(performance.now())) : null,
+            : weapon.power === 'psy' ? (weapon.fire ? '255,140,40' : warpRgb(performance.now()))
+            // With motion on, the lane itself takes the weapon's colour, so a
+            // las shot reads red and a bolt round amber before anything moves.
+            : fxOn ? (FX_COLOURS[fxFamily(weapon)] || FX_COLOURS.solid).glow : null,
           scatter: weapon.isScatter,
           burst: Boolean(weapon.burst) && !weapon.isScatter,
           thrown: weapon.isThrown,
           heavy: weapon.isHeavy,
           accurate: weapon.isAccurate
         });
+        if (fxOn && !overlay.shot.blocked) {
+          // What runs down the lane, as the weapon is: las pulses, plasma
+          // bolts, a meltagun's heat, a bolt round's streak, tracer, smoke.
+          const fam = fxFamily(weapon);
+          const x2 = overlay.target.x * px + px / 2, y2 = overlay.target.y * px + px / 2;
+          const colours = fam === 'warp'
+            ? { core: warpRgb(fxT * 1000, 1), glow: warpRgb(fxT * 1000, 3) }
+            : FX_COLOURS[fam] || FX_COLOURS.solid;
+          drawLaneFx(ctx, ox, oy, x2, y2, laneFx(fam, Math.hypot(x2 - ox, y2 - oy), fxT), colours);
+        }
       }
 
       // The firing square itself.

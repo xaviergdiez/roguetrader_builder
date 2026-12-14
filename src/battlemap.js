@@ -3379,6 +3379,9 @@ export function weaponOverlay(stats, meta = {}) {
   return {
     range: parsed.range,
     kind,
+    // The name too, for the overlay's motion: a lasgun's lane pulses and a
+    // boltgun's streaks, and only the name says which it is (overlayfx.js).
+    name,
     // Blast (X) is a radius in metres from the point of impact.
     blastM: blast ? Number(blast[1]) : null,
     isFlame: /flame/i.test(qualities),

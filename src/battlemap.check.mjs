@@ -2163,6 +2163,37 @@ console.log('battlemap.js OK (%d themes, %dx%d default grid)',
   assert.ok(!seen(dm, 7, 1) && seen(dm, 1, 1) && seen(dm, 5, 1), 'shutting the second takes the room beyond back, and nothing else');
   dm = step(dm, 4, 1, 'closed');
   assert.ok(seen(dm, 1, 1) && seen(dm, 4, 1), 'shutting the first leaves the party\'s room');
+
+  // The second door already open (left open in Build, say): opening the
+  // first looks straight through both. It used to stop at the second, open
+  // or not, and the room beyond stayed dark until that door was shut and
+  // opened again.
+  for (const kind of ['bulkhead', 'hatch']) {
+    const ajar = readMap({ ...ddBase, doors: { '4,1': { kind, state: 'closed' }, '5,1': { kind, state: 'open' } } });
+    let am = readMap({ ...ajar, ...startPlay(ajar) });
+    am = step(am, 4, 1, 'open');
+    assert.equal(am.doors['5,1'].state, 'open', `${kind}: the second door is left as it was`);
+    assert.ok(seen(am, 7, 1) && seen(am, 9, 2), `${kind}: opening the first shows the room beyond the open second`);
+    assert.deepEqual(am.viewpoint, { x: 3, y: 1 }, `${kind}: the party stays at the first door, on its near side`);
+    am = step(am, 4, 1, 'closed');
+    assert.ok(!seen(am, 7, 1) && seen(am, 1, 1), `${kind}: shutting the first takes it all back`);
+    am = step(am, 4, 1, 'open');
+    assert.ok(seen(am, 7, 1), `${kind}: and opening it again brings it back`);
+  }
+  // A run of three, the last two open: one click sees down all of it.
+  const tri = { ...dd, '6,1': true };
+  for (let x = 7; x <= 10; x++) for (let y = 0; y <= 2; y++) tri[`${x},${y}`] = true;
+  delete tri['6,0']; delete tri['6,2'];
+  const triBase = readMap({ cols: 12, rows: 6, fog: true, floor: tri, start: { x: 1, y: 1 },
+    doors: { '4,1': { ...shut }, '5,1': { kind: 'bulkhead', state: 'open' }, '6,1': { kind: 'hatch', state: 'open' } } });
+  let tm = readMap({ ...triBase, ...startPlay(triBase) });
+  tm = step(tm, 4, 1, 'open');
+  assert.ok(seen(tm, 6, 1) && seen(tm, 9, 1), 'three doors in a row, the last two open: the room beyond all three is seen');
+  // A SHUT door behind it is still where the light stops (the case above).
+  const shutBehind = readMap({ ...triBase, doors: { ...triBase.doors, '5,1': { ...shut } } });
+  let sb = readMap({ ...shutBehind, ...startPlay(shutBehind) });
+  sb = step(sb, 4, 1, 'open');
+  assert.ok(seen(sb, 5, 1) && !seen(sb, 6, 1) && !seen(sb, 9, 1), 'a shut door behind it stops the light, the open one beyond it too');
 }
 
 

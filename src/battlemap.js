@@ -1392,25 +1392,36 @@ export function regionAt(map, pos) {
    bulkheads with no corridor between them (a short corridor gets a door at
    each mouth). The second door is seen, and goes no further, so it can be
    opened in its turn; left in the dark, it could never be clicked, and the
-   deck stopped there. */
+   deck stopped there.
+
+   Unless it is ALREADY OPEN: then it is a doorway, and what is beyond it is
+   in sight too, through as many open doors in a row as there are. Stopping
+   at it regardless left the room behind an open second door dark, and the
+   only way to light it was to shut that door and open it again. */
 export function regionsAroundDoor(map, pos) {
   const m = readMap(map);
   if (!pos || !m.floor[cellKey(pos.x, pos.y)]) return [];
   const out = [{ x: pos.x, y: pos.y }];
   const seen = new Set([cellKey(pos.x, pos.y)]);
-  for (const [dx, dy] of [[0, -1], [1, 0], [0, 1], [-1, 0]]) {
-    const x = pos.x + dx, y = pos.y + dy;
-    const k = cellKey(x, y);
-    if (!m.floor[k] || wallBetween(m, pos.x, pos.y, dx, dy)) continue;
-    if (isDoorAt(m, x, y)) {
-      if (!seen.has(k)) { seen.add(k); out.push({ x, y }); }
-      continue;
-    }
-    for (const c of regionAt(m, { x, y })) {
-      const ck = cellKey(c.x, c.y);
-      if (seen.has(ck)) continue;
-      seen.add(ck);
-      out.push(c);
+  const through = new Set(seen);       // the doors looked through so far
+  const doors = [pos];
+  while (doors.length) {
+    const at = doors.shift();
+    for (const [dx, dy] of [[0, -1], [1, 0], [0, 1], [-1, 0]]) {
+      const x = at.x + dx, y = at.y + dy;
+      const k = cellKey(x, y);
+      if (!m.floor[k] || wallBetween(m, at.x, at.y, dx, dy)) continue;
+      if (isDoorAt(m, x, y)) {
+        if (!seen.has(k)) { seen.add(k); out.push({ x, y }); }
+        if (m.doors[k].state === 'open' && !through.has(k)) { through.add(k); doors.push({ x, y }); }
+        continue;
+      }
+      for (const c of regionAt(m, { x, y })) {
+        const ck = cellKey(c.x, c.y);
+        if (seen.has(ck)) continue;
+        seen.add(ck);
+        out.push(c);
+      }
     }
   }
   return out;

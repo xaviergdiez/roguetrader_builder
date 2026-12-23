@@ -279,3 +279,372 @@ export const shieldSweep = (t) => Math.sin(t * 0.9) * 0.85;
 /* A ripple running out across a field from its bearer, as a fraction of
    the radius, with how bright it is. */
 export const shieldRipple = (t) => { const life = frac(t * 0.4); return { at: life, alpha: 0.35 * (1 - life) }; };
+
+/* ------------------------------- close combat -------------------------------
+
+   A blow, played once when the GM aims a melee weapon at a square, then left
+   to settle. In the manner of a combat VFX sheet, in distinct phases:
+
+     wind-up   light gathering at the bearer, and for a heavy blow a ring
+               closing on the target
+     strike    the swing itself: a crescent cut, a chainblade's three ragged
+               rakes, a lash running out to its tip, or (for a hammer, a fist,
+               a maul) nothing until it lands
+     impact    a white-hot flash, rays, a shock ring, sparks thrown the way
+               the blow was going; a hammer cracks the floor and raises dust,
+               a power field throws lightning, a force weapon's warp folds in
+               and bursts, a shock weapon keeps arcing
+     settle    a faint scar where it landed, breathing, so the table can still
+               see what was struck; a power field still crackles on it now
+               and then
+
+   What it looks like comes from the weapon (meleeStyle): its shape from what
+   it is, its light from its field. Everything is a pure function of the time
+   since the blow began and a seed, so a check can stop the clock anywhere.
+   Positions are in pixels relative to the bearer's square. */
+
+/* The light each kind of field strikes in, "r,g,b" like FX_COLOURS. A force
+   weapon takes the warp's shifting colours from the caller instead. */
+export const STRIKE_COLOURS = {
+  steel: { core: '245,250,255', glow: '150,195,255' },
+  chain: { core: '255,236,196', glow: '255,118,36' },
+  power: { core: '228,246,255', glow: '64,156,255' },
+  shock: { core: '226,252,255', glow: '80,214,255' },
+  heat: { core: '255,247,222', glow: '255,104,26' },
+  force: { core: '236,214,255', glow: '150,90,255' },
+  // a plain hammer or staff: warm light off stone, not a field's glow
+  stone: { core: '255,244,226', glow: '255,186,120' },
+  whiff: { core: '255,190,180', glow: '231,76,60' }
+};
+
+/* Which of STRIKE_COLOURS a blow is drawn in. */
+export const strikeColourKey = (style = {}, reaches = true) => (!reaches ? 'whiff'
+  : style.shape === 'smash' && style.energy === 'steel' ? 'stone' : style.energy || 'steel');
+
+/* How a melee weapon strikes, read off its name and qualities:
+   shape  slash | rake | smash | lash
+   energy steel | chain | power | shock | heat | force  (its light)
+   heavy  an Unwieldy or Unbalanced weapon swings slower and lands harder */
+export function meleeStyle(w = {}) {
+  const n = String((w && w.name) || '').toLowerCase();
+  const q = ((w && w.qualities) || []).join(' ').toLowerCase();
+  const heavy = /unwieldy|unbalanced/.test(q) || /great|eviscerator|thunder|fist|gauntlet/.test(n);
+  const head = /fist|gauntlet|hammer|maul|mace|club|staff|flail/.test(n) || /concussive/.test(q);
+  const energy = /\bforce\b/.test(q) || /force|witch/.test(n) ? 'force'
+    : /power field/.test(q) || /\bpower\b/.test(n) ? 'power'
+      : /fusion|cutter|melta/.test(n) || /unstable/.test(q) ? 'heat'
+        : /tearing/.test(q) || /chain|eviscerator/.test(n) ? 'chain'
+          : /shocking/.test(q) || /shock|agoniser|electro/.test(n) ? 'shock'
+            : 'steel';
+  const shape = /flexible/.test(q) || /whip|lash|agoniser/.test(n) ? 'lash'
+    : head ? 'smash'
+      : energy === 'chain' ? 'rake'
+        : 'slash';
+  return { shape, energy, heavy };
+}
+
+/* Seconds into the blow at which each phase begins, and when it has settled. */
+export function strikeTiming(style = {}) {
+  const k = style.heavy ? 1.3 : 1;
+  const wind = 0.16 * k;
+  const hit = wind + (style.shape === 'smash' ? 0.07 : style.shape === 'lash' ? 0.2 : 0.14) * k;
+  return { wind, hit, settle: hit + 1.05 * k };
+}
+
+const clamp01 = (v) => Math.max(0, Math.min(1, v));
+const easeOut = (v) => 1 - Math.pow(1 - clamp01(v), 3);
+const easeIn = (v) => Math.pow(clamp01(v), 2);
+const fade = (u, life) => Math.max(0, 1 - u / life);
+
+/* A bolt of lightning from (x1, y1) to (x2, y2): a jagged polyline whose kinks
+   change `rate` times a second, so it flickers rather than slides. */
+export function lightning(x1, y1, x2, y2, t, salt = 0, { kinks = 7, jitter = 0.22, rate = 24 } = {}) {
+  const frame = Math.floor(t * rate);
+  const len = Math.hypot(x2 - x1, y2 - y1) || 1;
+  const nx = -(y2 - y1) / len, ny = (x2 - x1) / len;
+  const pts = [[x1, y1]];
+  for (let i = 1; i < kinks; i++) {
+    const u = i / kinks;
+    const off = (seedOf(i, salt, frame) * 2 - 1) * len * jitter * Math.sin(Math.PI * u);
+    pts.push([x1 + (x2 - x1) * u + nx * off, y1 + (y2 - y1) * u + ny * off]);
+  }
+  pts.push([x2, y2]);
+  return pts;
+}
+
+/* The blow at `s` seconds since it began. `geo`: the target's centre
+   relative to the bearer's (tx, ty), the square size (px), the reach in
+   pixels and whether the target is within it. A target out of reach gets a
+   swing that falls short at the end of the reach and lands on nothing.
+
+   Returns { phase, at, charge, closing, slashes, lash, flash, rays, rings,
+   sparks, arcs, cracks, motes, dust, idle }, any part empty or null. */
+export function strikeFx(style, geo, s, seed = 0) {
+  const st = { shape: 'slash', energy: 'steel', heavy: false, ...(style || {}) };
+  const tm = strikeTiming(st);
+  const px = Math.max(8, geo.px || 40);
+  const dist = Math.hypot(geo.tx || 0, geo.ty || 0) || px;
+  const fx = (geo.tx || 0) / dist, fy = (geo.ty || 0) / dist;       // forward, bearer to target
+  const reaches = geo.reaches !== false;
+  const reachPx = Math.max(px * 0.6, geo.reachPx || px);
+  // Where the blow lands: on the target, or at the end of the reach.
+  const at = reaches ? { x: geo.tx || fx * px, y: geo.ty || fy * px } : { x: fx * reachPx, y: fy * reachPx };
+  const ang = Math.atan2(fy, fx);
+  const side = seedOf(seed | 0, 151, 19) < 0.5 ? 1 : -1;          // forehand or backhand
+  const big = st.heavy ? 1.25 : 1;
+  const R = px * big;
+  const out = {
+    phase: s < tm.wind ? 'wind-up' : s < tm.hit ? 'strike' : s < tm.settle ? 'impact' : 'settled',
+    at, reaches, side,
+    charge: null, closing: null, slashes: [], lash: null,
+    flash: null, rays: [], rings: [], sparks: [], arcs: [], cracks: [], motes: [], dust: [], idle: 0
+  };
+  if (s < 0) return out;
+
+  // WIND-UP: light gathers at the bearer's leading edge.
+  if (s < tm.hit) {
+    const k = easeIn(s / tm.wind);
+    const g = s < tm.wind ? k : 1 - easeOut((s - tm.wind) / (tm.hit - tm.wind));
+    out.charge = { x: fx * px * 0.32, y: fy * px * 0.32, r: px * (0.18 + 0.2 * k) * big, alpha: 0.75 * g };
+    if (st.shape === 'smash' && reaches) {
+      // the weight coming down: a ring closing on where it will land
+      const c = clamp01(s / tm.hit);
+      out.closing = { r: R * (1.15 - 0.85 * easeIn(c)), w: Math.max(1.5, px * 0.05), alpha: 0.55 * c };
+    }
+  }
+
+  // THE SWING. A crescent round a point one radius behind the target, so the
+  // cut crosses the target square mid-swing, curving back toward the bearer
+  // at either end, the way the blade was travelling. The bright edge runs
+  // ahead with a smear behind it; once it has passed, the smear runs out and
+  // leaves a thin scar of light where the cut went (scar: true).
+  const swing = clamp01((s - tm.wind) / (tm.hit - tm.wind));
+  const after = s - tm.hit;                                      // seconds since it landed
+  const heat = st.energy === 'heat';
+  const crescent = (offset, delay, rScale, width, jag) => {
+    const sw = clamp01((s - tm.wind - delay) / (tm.hit - tm.wind));
+    if (sw <= 0) return [];
+    const r = R * 0.95 * rScale;
+    const cx = at.x - fx * r - fy * offset, cy = at.y - fy * r + fx * offset;
+    // the band's middle, not its outer edge, runs through the target
+    const base = { cx, cy, r: r + R * width * 0.5, a0: ang - side * 1.05, a1: ang + side * 1.05, jag };
+    const head = easeOut(sw);
+    const lead = Math.max(0, head - 0.6);
+    const tail = after > 0 ? Math.min(1, lead + after / 0.2) : lead;
+    const parts = [];
+    if (tail < 1) parts.push({ ...base, head, tail, width: R * width, alpha: 1 });
+    if (after > 0 && reaches) {
+      const scar = Math.max(heat ? 0.6 * Math.exp(-after / 1) : 0.55 * Math.exp(-after / 0.45),
+        s >= tm.settle - 0.3 ? 0.12 + 0.05 * Math.sin((s - tm.settle) * 2.2) : 0);
+      parts.push({ ...base, head: 1, tail: 0, width: R * width * (heat ? 0.5 : 0.32), alpha: scar, scar: true, jag: jag * 0.5 });
+    }
+    return parts;
+  };
+  if (st.shape === 'slash') {
+    out.slashes.push(...crescent(0, 0, 1, 0.26, 0));
+  } else if (st.shape === 'rake') {
+    // three ragged rakes in quick succession, the teeth of a chainblade
+    for (let i = 0; i < 3; i++) {
+      out.slashes.push(...crescent((i - 1) * R * 0.2, i * 0.035, 0.94 + i * 0.05, 0.12, 0.05 + i * 0.012));
+    }
+  } else if (st.shape === 'lash') {
+    // the lash runs out from the bearer to its tip in a travelling curve
+    const head = easeOut(swing);
+    const tail = after > 0 ? clamp01(after / 0.25) : Math.max(0, head - 0.75);
+    const pts = [];
+    const nx = -fy, ny = fx;
+    const L = Math.hypot(at.x, at.y);
+    for (let i = 0; i <= 24; i++) {
+      const u = i / 24;
+      const wave = Math.sin(Math.PI * u) * Math.sin(Math.PI * (u * 2.2 - swing * 1.6)) * px * 0.32 * side;
+      pts.push([fx * L * u + nx * wave, fy * L * u + ny * wave]);
+    }
+    out.lash = { pts, head, tail, width: px * 0.06, alpha: after > 0 ? Math.exp(-after / 0.3) : 1 };
+  }
+
+  if (after < 0) return out;
+  if (!reaches) return out;                                      // a swing at nothing lands on nothing
+
+  // IMPACT. Sizes grow with the weight of the blow.
+  const smash = st.shape === 'smash';
+  const punch = big * (smash ? 1.3 : 1);
+  out.flash = {
+    x: at.x, y: at.y,
+    r: px * (0.3 + 0.45 * easeOut(after / 0.1)) * punch,
+    alpha: 0.95 * Math.exp(-after / (0.08 * big))
+  };
+  // rays: across the cut for a blade, all round for a blow that crushes
+  const nRays = smash ? 8 : st.shape === 'lash' ? 4 : 6;
+  for (let i = 0; i < nRays; i++) {
+    const a = smash
+      ? (i / nRays) * Math.PI * 2 + seedOf(i, 157, seed) * 0.5
+      : ang + side * Math.PI / 2 + (seedOf(i, 157, seed) * 2 - 1) * 1.1;
+    const life = 0.12 + 0.1 * seedOf(i, 163, seed);
+    out.rays.push({
+      angle: a,
+      len: px * (0.5 + 0.6 * seedOf(i, 167, seed)) * punch * easeOut(after / 0.05),
+      w: px * 0.045 * punch,
+      alpha: fade(after, life) * 0.9
+    });
+  }
+  // shock rings
+  const nRings = smash ? 2 : 1;
+  for (let i = 0; i < nRings; i++) {
+    const u = after - i * 0.07;
+    if (u <= 0) continue;
+    const life = (smash ? 0.5 : 0.32) * big;
+    const spread = smash ? (st.heavy ? 1.35 : 0.85) : 0.7;
+    out.rings.push({
+      r: px * (0.25 + spread * easeOut(u / life)) * big,
+      w: Math.max(1.5, px * (smash ? 0.09 : 0.05) * (1 - clamp01(u / life))),
+      alpha: 0.7 * fade(u, life)
+    });
+  }
+  // sparks, thrown the way the blade was going (or all round for a crush)
+  const nSparks = { chain: 30, steel: 16, power: 20, heat: 18, shock: 12, force: 0 }[st.energy] + (smash ? 8 : 0);
+  const cutX = -fy * side, cutY = fx * side;                     // the way the edge was moving
+  for (let i = 0; i < nSparks; i++) {
+    const life = 0.3 + 0.45 * seedOf(i, 173, seed);
+    const l = after / life;
+    if (l >= 1) continue;
+    const spreadA = smash
+      ? seedOf(i, 179, seed) * Math.PI * 2
+      : Math.atan2(cutY, cutX) * 0.7 + ang * 0.3 + (seedOf(i, 179, seed) * 2 - 1) * 0.9;
+    const v = px * (0.5 + 1.4 * seedOf(i, 181, seed)) * punch;
+    const d = v * easeOut(l);
+    const dx = Math.cos(spreadA), dy = Math.sin(spreadA);
+    out.sparks.push({
+      x: at.x + dx * d, y: at.y + dy * d,
+      vx: dx, vy: dy, len: px * 0.18 * (1 - l) * punch,
+      r: Math.max(0.8, px * 0.022 * (1 - l * 0.6)),
+      alpha: 0.95 * (1 - l), hot: 1 - l
+    });
+  }
+  // a crushing blow raises dust; a heavy one, or plain iron, cracks the floor
+  // (a shock maul stuns rather than breaks)
+  if (smash) {
+    const grow = easeOut(after / 0.09);
+    const nCracks = st.heavy ? 6 : st.energy === 'steel' ? 4 : 0;
+    for (let i = 0; i < nCracks; i++) {
+      const a = (i / nCracks) * Math.PI * 2 + seedOf(i, 191, seed) * 0.8;
+      const len = px * (0.55 + 0.45 * seedOf(i, 193, seed)) * big * grow;
+      const pts = lightning(at.x, at.y, at.x + Math.cos(a) * len, at.y + Math.sin(a) * len, 0, 197 + i + (seed | 0) * 13, { kinks: 5, jitter: 0.18, rate: 0 });
+      out.cracks.push({ pts, alpha: 0.85 * Math.exp(-after / 0.45) + 0.12 * fade(after, tm.settle - tm.hit) });
+    }
+    for (let i = 0; i < 9; i++) {
+      const life = 0.8 + 0.5 * seedOf(i, 199, seed);
+      const l = after / life;
+      if (l >= 1) continue;
+      const a = (i / 9) * Math.PI * 2 + seedOf(i, 211, seed);
+      const d = px * (0.35 + 0.75 * easeOut(l)) * big;
+      out.dust.push({ x: at.x + Math.cos(a) * d, y: at.y + Math.sin(a) * d, r: px * (0.16 + 0.24 * l) * big, alpha: 0.22 * (1 - l) });
+    }
+  }
+  // a power field or a shock weapon throws lightning off what it struck
+  if (st.energy === 'power' || st.energy === 'shock') {
+    const life = st.energy === 'shock' ? 0.85 : 0.45;
+    if (after < life) {
+      const n = st.energy === 'shock' ? 4 : 3 + (smash ? 2 : 0);
+      for (let i = 0; i < n; i++) {
+        const a = seedOf(i, 223, Math.floor(after * 12) + (seed | 0)) * Math.PI * 2;
+        const len = px * (0.45 + 0.5 * seedOf(i, 227, Math.floor(after * 12))) * big;
+        out.arcs.push({ pts: lightning(at.x, at.y, at.x + Math.cos(a) * len, at.y + Math.sin(a) * len, after, 229 + i), alpha: 0.9 * fade(after, life) });
+      }
+    }
+  }
+  // a force weapon's warp folds in on the struck and bursts out
+  if (st.energy === 'force') {
+    for (let i = 0; i < 22; i++) {
+      const s0 = seedOf(i, 233, seed);
+      const l = clamp01(after / 0.7);
+      const inward = l < 0.25 ? 1 - l / 0.25 : (l - 0.25) / 0.75;    // in, then out
+      const a = s0 * Math.PI * 2 + after * (2 + s0 * 2) * (i % 2 ? 1 : -1);
+      const d = px * (0.15 + 0.95 * inward * (0.5 + 0.5 * seedOf(i, 239, seed))) * big;
+      out.motes.push({ x: at.x + Math.cos(a) * d, y: at.y + Math.sin(a) * d, r: Math.max(1, px * 0.028), alpha: 0.9 * (1 - l), band: i % 4 });
+    }
+  }
+  // what is left once it has settled: a faint scar breathing where it landed
+  if (s >= tm.settle - 0.3) {
+    out.idle = 0.12 + 0.05 * Math.sin((s - tm.settle) * 2.2);
+    if (out.lash) out.lash.alpha = Math.max(out.lash.alpha, out.idle * 0.8);
+    for (const c of out.cracks) c.alpha = Math.max(c.alpha, out.idle * 0.7);
+    // a power field still crackles on it now and then
+    if ((st.energy === 'power' || st.energy === 'shock') && s >= tm.settle) {
+      const every = st.energy === 'shock' ? 1.1 : 1.7;
+      const u = frac((s - tm.settle) / every) * every;
+      if (u < 0.09) {
+        const k = Math.floor((s - tm.settle) / every);
+        const a = seedOf(k, 241, seed) * Math.PI * 2;
+        out.arcs.push({ pts: lightning(at.x, at.y, at.x + Math.cos(a) * px * 0.5, at.y + Math.sin(a) * px * 0.5, s, 251 + k), alpha: 0.7 });
+      }
+    }
+  }
+  if (out.flash && out.flash.alpha < 0.01) out.flash = null;
+  out.rays = out.rays.filter((r) => r.alpha > 0.01);
+  out.rings = out.rings.filter((r) => r.alpha > 0.01);
+  return out;
+}
+
+/* ------------------------------- hits downrange ------------------------------
+
+   Where a shot lands: a flash each time a round, a pulse or a bolt arrives at
+   the end of its lane, timed to laneFx so the light breaks as the streak
+   gets there. Heat (melta) glows steadily instead; warp-work and the rest
+   draw no hit here. {flash: {r, alpha}, sparks, rings, smoke}, positions
+   relative to the target's centre. */
+const LANE_SHOTS = {
+  las: { n: 3, speed: 2.4, salt: 11, life: 0.12, size: 0.28, sparks: 4 },
+  nav: { n: 3, speed: 2.4, salt: 11, life: 0.12, size: 0.24, sparks: 0 },
+  pulse: { n: 3, speed: 1.6, salt: 11, life: 0.16, size: 0.34, sparks: 4 },
+  plasma: { n: 2, speed: 0.9, salt: 19, life: 0.3, size: 0.6, sparks: 10, ring: true },
+  bolt: { n: 1, speed: 1.3, life: 0.32, size: 0.5, sparks: 12, ring: true, smoke: true },
+  missile: { n: 1, speed: 0.6, life: 0.4, size: 0.7, sparks: 14, ring: true, smoke: true },
+  solid: { n: 5, speed: 3, salt: 61, life: 0.08, size: 0.16, sparks: 3 },
+  shard: { n: 0 }
+};
+
+/* Seconds since each of a lane's rounds last reached the target, matching
+   the positions laneFx draws them at. */
+export function laneArrivals(family, t) {
+  const shot = LANE_SHOTS[family];
+  if (!shot || !shot.n) return [];
+  if (shot.n === 1) return [frac(t * shot.speed) / shot.speed];
+  return Array.from({ length: shot.n }, (_, i) => frac(t * shot.speed + i / shot.n + seedOf(i, shot.salt, 1) * 0.08) / shot.speed);
+}
+
+export function laneImpact(family, px, t) {
+  const out = { flash: null, sparks: [], rings: [], smoke: [] };
+  const P = Math.max(8, px || 40);
+  if (family === 'melta') {
+    const h = 0.6 + 0.4 * Math.abs(Math.sin(t * 7.3) * Math.sin(t * 3.1 + 1));
+    out.flash = { r: P * 0.34 * (0.9 + 0.2 * h), alpha: 0.55 + 0.35 * h };
+    return out;
+  }
+  const shot = LANE_SHOTS[family];
+  if (!shot || !shot.n) return out;
+  let best = Infinity;
+  laneArrivals(family, t).forEach((since, i) => {
+    if (since < best) best = since;
+    if (since >= shot.life * 2.5) return;
+    const l = since / (shot.life * 2.5);
+    const salt = Math.floor(t * shot.speed + i / shot.n);
+    for (let k = 0; k < shot.sparks; k++) {
+      const a = seedOf(k, 263, salt + i * 7) * Math.PI * 2;
+      const d = P * (0.15 + 0.6 * seedOf(k, 269, salt)) * easeOut(l);
+      out.sparks.push({ x: Math.cos(a) * d, y: Math.sin(a) * d, vx: Math.cos(a), vy: Math.sin(a), len: P * 0.1 * (1 - l), r: Math.max(0.7, P * 0.018), alpha: 0.9 * (1 - l), hot: 1 - l });
+    }
+    if (shot.ring && since < shot.life * 1.5) {
+      const u = since / (shot.life * 1.5);
+      out.rings.push({ r: P * (0.15 + shot.size * easeOut(u)), w: Math.max(1, P * 0.04 * (1 - u)), alpha: 0.6 * (1 - u) });
+    }
+    if (shot.smoke && since < 1.2) {
+      for (let k = 0; k < 3; k++) {
+        const u = since / 1.2;
+        const a = seedOf(k, 271, salt) * Math.PI * 2;
+        out.smoke.push({ x: Math.cos(a) * P * 0.2 * u, y: Math.sin(a) * P * 0.2 * u - P * 0.15 * u, r: P * (0.15 + 0.25 * u), alpha: 0.2 * (1 - u) });
+      }
+    }
+  });
+  if (best < shot.life) out.flash = { r: P * shot.size * (0.6 + 0.4 * easeOut(best / shot.life)), alpha: 0.95 * (1 - best / shot.life) };
+  return out;
+}

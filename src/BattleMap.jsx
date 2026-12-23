@@ -31,8 +31,10 @@ import {
 } from './motion.js';
 import {
   FX_COLOURS, fxFamily, laneFx, coneEmbers, coneSmoke, coneBreath, blastSparks, shockRings, blastSmoke,
-  warpMotes, warpRing, meleeSweep, ringCrackle, shieldSweep, shieldRipple
+  warpMotes, warpRing, meleeSweep, ringCrackle, shieldSweep, shieldRipple,
+  meleeStyle, strikeFx, strikeTiming, STRIKE_COLOURS, strikeColourKey, laneImpact
 } from './overlayfx.js';
+import { drawStrike, drawImpact } from './overlaydraw.js';
 import { putLocalFile, getLocalFile } from './localfiles.js';
 import {
   AREA_COLOURS, areaColour, newArea, areaById, areaAt, paintArea, updateArea, removeArea, labelCell, areasForTable
@@ -1584,6 +1586,16 @@ export default function BattleMap({
   const [weaponKeyOwn, setWeaponKeyOwn] = useState('lasgun');
   const [origin, setOrigin] = useState(null);
   const [aim, setAim] = useState(null);
+  /* A melee blow plays once each time the GM aims a melee weapon at a square
+     (overlayfx.js strikeFx): wind-up, cut, impact, then a scar that settles.
+     When it began and a seed for its variety, in a ref the draw loop reads;
+     `strikeLive` keeps the map drawing smoothly while it plays. */
+  const strikeRef = useRef(null);
+  const strikeCount = useRef(0);
+  const [strikeLive, setStrikeLive] = useState(false);
+  // Every aim counts, the same square again too: the GM may want the blow
+  // shown once more.
+  const [aimTick, setAimTick] = useState(0);
   const [showLosOwn, setShowLosOwn] = useState(true);
   const [showRingsOwn, setShowRingsOwn] = useState(true);
   /* The whole cone, in degrees, not the half-angle. The control said "Cone °"
@@ -2922,7 +2934,7 @@ export default function BattleMap({
       if (!cur) { originRef.current = pos; setOrigin(pos); setAim(null); }
       else if (cur.x === pos.x && cur.y === pos.y) {
         originRef.current = null; setOrigin(null); setAim(null);
-      } else setAim(pos);
+      } else { setAim(pos); setAimTick((n) => n + 1); }
       return;
     }
     if (mode === 'measure') {
@@ -3370,6 +3382,27 @@ export default function BattleMap({
   /* A weapon template in hand moves too (overlayfx.js): embers in the cone,
      sparks in the blast and down the lane. Same redraw loop, same rate. */
   const overlayInHand = mode === 'overlay' && Boolean(origin) && Boolean(weapon) && m.motion !== false;
+  /* A melee weapon aimed at a square: start the blow, once, from now. Aiming
+     at a new square, from a new square, or with another weapon plays it
+     again; it settles by itself (strikeTiming) and stops the quick redraw. */
+  const meleeAimKey = mode === 'overlay' && origin && aim && weapon && weapon.isMelee
+    ? `${weaponKey}@${origin.x},${origin.y}>${aim.x},${aim.y}#${aimTick}` : null;
+  useEffect(() => {
+    if (!meleeAimKey || reducedMotion || m.motion === false) {
+      strikeRef.current = null;
+      setStrikeLive(false);
+      return undefined;
+    }
+    strikeCount.current += 1;
+    const style = meleeStyle(weapon);
+    strikeRef.current = { t0: performance.now() / 1000, seed: strikeCount.current, style };
+    setStrikeLive(true);
+    const ms = (strikeTiming(style).settle + 0.25) * 1000;
+    const id = setTimeout(() => setStrikeLive(false), ms);
+    return () => clearTimeout(id);
+    // the weapon is in the key; its object changes identity on unrelated renders
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [meleeAimKey, reducedMotion, m.motion]);
   /* AND THE DECK ITSELF, when it has something that moves (motion.js) or a
      video for a floor. Each at the rate it needs: a video near its own,
      rain and smoke at twenty frames, the warp at fifteen. */
@@ -3381,9 +3414,11 @@ export default function BattleMap({
     if (reducedMotion) return undefined;
     const warp = warpOnDeck || warpInHand || overlayInHand;
     if (!warp && !moving && !videoUp) return undefined;
-    const every = videoUp ? VIDEO_FRAME_MS : moving ? MOTION_FRAME_MS : 66;
+    // A blow is quick: drawn at thirty frames while it plays, or the cut is
+    // gone between two of them.
+    const every = Math.min(videoUp ? VIDEO_FRAME_MS : moving ? MOTION_FRAME_MS : 66, strikeLive ? 33 : Infinity);
     return runFrames(win || window, every, () => drawRef.current());
-  }, [warpOnDeck, warpInHand, overlayInHand, moving, videoUp, reducedMotion, win]);
+  }, [warpOnDeck, warpInHand, overlayInHand, moving, videoUp, reducedMotion, win, strikeLive]);
 
   /* What moves on the deck, drawn over the squares in view (see motion.js).
      Rain falls wherever the deck is lit by rain and not painted otherwise;
@@ -4833,24 +4868,45 @@ export default function BattleMap({
         ctx.arc(ox, oy, (weapon.reachM / (m.metresPerSquare || 1)) * px + px * 0.42, 0, Math.PI * 2);
         ctx.stroke();
         if (fxOn) {
-          // The reach swept, like a blade drawn round its bearer; a power
-          // weapon's field crackles on the ring as it goes.
           const rr = (weapon.reachM / (m.metresPerSquare || 1)) * px + px * 0.42;
-          const sw = meleeSweep(fxT);
-          const rgb = overlay.reaches === false ? '231,76,60' : '190,255,150';
-          ctx.save();
-          ctx.globalCompositeOperation = 'lighter';
-          ctx.lineCap = 'round';
-          for (let k = 0; k < 6; k++) {
-            ctx.strokeStyle = `rgba(${rgb},${(0.6 * (1 - k / 6)).toFixed(3)})`;
-            ctx.lineWidth = Math.max(2, px * 0.1) * (1 - k / 8);
-            ctx.beginPath();
-            ctx.arc(ox, oy, rr, sw.angle - (sw.width / 6) * (k + 1), sw.angle - (sw.width / 6) * k);
-            ctx.stroke();
+          const style = meleeStyle(weapon);
+          const strike = aim && overlay.shot ? strikeRef.current : null;
+          if (!strike) {
+            // Nothing aimed at yet: the reach swept, like a blade drawn round
+            // its bearer.
+            const sw = meleeSweep(fxT);
+            const rgb = overlay.reaches === false ? '231,76,60' : '190,255,150';
+            ctx.save();
+            ctx.globalCompositeOperation = 'lighter';
+            ctx.lineCap = 'round';
+            for (let k = 0; k < 6; k++) {
+              ctx.strokeStyle = `rgba(${rgb},${(0.6 * (1 - k / 6)).toFixed(3)})`;
+              ctx.lineWidth = Math.max(2, px * 0.1) * (1 - k / 8);
+              ctx.beginPath();
+              ctx.arc(ox, oy, rr, sw.angle - (sw.width / 6) * (k + 1), sw.angle - (sw.width / 6) * k);
+              ctx.stroke();
+            }
+            ctx.restore();
           }
-          ctx.restore();
-          if (/power|shock|force|thunder|witch|fusion|agoniser|rad /i.test(weapon.name || '')) {
-            drawParticles(ctx, ox, oy, ringCrackle(rr, fxT), (p) => `rgba(160,220,255,${p.alpha.toFixed(3)})`);
+          // A field crackles on the ring of its reach.
+          if (style.energy === 'power' || style.energy === 'shock' || style.energy === 'force') {
+            drawParticles(ctx, ox, oy, ringCrackle(rr, fxT), (p) => style.energy === 'force'
+              ? `rgba(${warpRgb(fxT * 1000, p.r > 2.5 ? 1 : 3)},${p.alpha.toFixed(3)})`
+              : `rgba(160,220,255,${p.alpha.toFixed(3)})`);
+          }
+          if (strike) {
+            // The blow itself (overlayfx.js strikeFx): wind-up, cut, impact,
+            // and the scar it leaves, on the target or, out of reach, on
+            // nothing at the end of the reach.
+            const reaches = overlay.reaches !== false;
+            const fxNow = strikeFx(style, {
+              tx: (aim.x - origin.x) * px, ty: (aim.y - origin.y) * px, px,
+              reachPx: (weapon.reachM / (m.metresPerSquare || 1)) * px, reaches
+            }, fxT - strike.t0, strike.seed);
+            const colours = style.energy === 'force' && reaches
+              ? { core: warpRgb(fxT * 1000, 0), glow: warpRgb(fxT * 1000, 2) }
+              : STRIKE_COLOURS[strikeColourKey(style, reaches)];
+            drawStrike(ctx, ox, oy, fxNow, colours, px, (band) => warpRgb(fxT * 1000, band));
           }
         }
       }
@@ -4879,15 +4935,19 @@ export default function BattleMap({
           heavy: weapon.isHeavy,
           accurate: weapon.isAccurate
         });
-        if (fxOn && !overlay.shot.blocked) {
+        if (fxOn && !overlay.shot.blocked && !weapon.isMelee) {
           // What runs down the lane, as the weapon is: las pulses, plasma
           // bolts, a meltagun's heat, a bolt round's streak, tracer, smoke.
+          // Not for a blade: its blow is drawn above, and tracer down a
+          // sword's reach said it fired.
           const fam = fxFamily(weapon);
           const x2 = overlay.target.x * px + px / 2, y2 = overlay.target.y * px + px / 2;
           const colours = fam === 'warp'
             ? { core: warpRgb(fxT * 1000, 1), glow: warpRgb(fxT * 1000, 3) }
             : FX_COLOURS[fam] || FX_COLOURS.solid;
           drawLaneFx(ctx, ox, oy, x2, y2, laneFx(fam, Math.hypot(x2 - ox, y2 - oy), fxT), colours);
+          // and where it lands: a flash as each round arrives (laneImpact)
+          drawImpact(ctx, x2, y2, laneImpact(fam, px, fxT), colours);
         }
       }
 
@@ -6636,7 +6696,7 @@ export default function BattleMap({
             + (shot.total === null ? 'out of range' : `${sign(shot.total)} to hit${shot.marked ? ' (target)' : ''}`)
             + targetConditions(shot, hereCell) : '')
       });
-      a.push({ key: 'ov-aim', label: 'Aim at here', icon: 'overlay', run: () => { openOverlay(); setAim(hereCell); } });
+      a.push({ key: 'ov-aim', label: 'Aim at here', icon: 'overlay', run: () => { openOverlay(); setAim(hereCell); setAimTick((n) => n + 1); } });
     }
     a.push({
       key: 'ov-from', label: origin ? 'Fire from here instead' : 'Fire from here', icon: 'overlay',

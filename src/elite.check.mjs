@@ -1,4 +1,5 @@
 // Self-check for the named Elite Advances. Run: node src/elite.check.mjs
+import { ACOLYTE } from './acolyte.js';
 import assert from 'node:assert/strict';
 import { ELITE_ADVANCES, eliteById, meetsRequirement, elitePresets, heldNames, INQUISITION_KINDS } from './elite.js';
 import { CAREERS_WITH_TABLES, ALTERNATE_RANKS, alternateRankByName } from './advances.js';
@@ -14,7 +15,7 @@ for (const e of ELITE_ADVANCES) {
   if (e.careers || e.minRank) assert.ok(e.requires, e.id + ': gated but says nothing');
   // Gating on a career this app does not have would be unmeetable forever.
   for (const c of e.careers || []) {
-    assert.ok(CAREERS_WITH_TABLES.includes(c), e.id + ': unknown career ' + c);
+    assert.ok(CAREERS_WITH_TABLES.includes(c) || c === ACOLYTE, e.id + ': unknown career ' + c);
   }
 }
 

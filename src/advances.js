@@ -1170,7 +1170,9 @@ export function advanceStatus(advance, ctx) {
     unaffordable,
     unmetChars,
     unmetText: unmetText(advance.prereq, totals),
-    namedPrereqs: parsePrereq(advance.prereq).others,
+    // one entry an item, so "Survival +10 or Drive +10" reads as the choice it is
+    namedPrereqs: requirementGroups(advance.prereq)
+      .filter((g) => parsePrereq(g.join(' or ')).others.length).map((g) => g.join(' or ')),
     // owned advances are always removable, so blocking only applies to buying
     blocked: !isOwned && (lockedByRank || unaffordable || unmetChars.length > 0)
   };
@@ -1284,7 +1286,7 @@ export const ALTERNATE_RANKS = [
      table and "Interrogation" in its prerequisites; the skill is Interrogation. */
   {
     name: 'Legate Investigator',
-    careers: ['Seneschal', 'Arch-Militant', 'Missionary', 'Astropath Transcendent'],
+    careers: ['Acolyte', 'Seneschal', 'Arch-Militant', 'Missionary', 'Astropath Transcendent'],
     minRank: 4, xp: 13000,
     requires: 'Literacy, and an Inquisitor who offers it to you',
     missed: 'the printed cost plus 50 XP',
@@ -1325,8 +1327,9 @@ export const ALTERNATE_RANKS = [
 ];
 
 export const alternateRanksFor = (career) => {
-  const base = baseCareer(career);
-  return base ? ALTERNATE_RANKS.filter((r) => r.careers.includes(base)) : [];
+  // The Acolyte has no table of its own but may still take a rank that names it.
+  const base = baseCareer(career) || String(career || '').split('(')[0].trim();
+  return ALTERNATE_RANKS.filter((r) => r.careers.includes(base));
 };
 export const alternateRankByName = (name) => ALTERNATE_RANKS.find((r) => r.name === name) || null;
 /* The advances of one alternate rank, each carrying the Rank it opens at, so

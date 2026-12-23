@@ -69,6 +69,10 @@ import {
 import { elitePresets, heldNames, INQUISITION_KINDS } from './elite.js';
 import { readLegature, onTheInquisitionPath } from './legature.js';
 import {
+  ACOLYTE, isAcolyte, ACOLYTE_CHOICES, activeChoices, chosenOptions, openChoices, acolyteBackground, acolyteRole,
+  acolyteAptitudes, acolyteAdvances, acolyteCharTier, canRefund
+} from './acolyte.js';
+import {
   HULLS, COMPONENTS, ESSENTIAL_CATEGORIES, ESSENTIAL_LABELS, CREW_RATINGS,
   SLOT_NAMES, WEAPON_CLASSES, allHulls, allComponents, isHomebrew, damageText,
   validateHull, validateComponent, usableCustom,
@@ -1037,6 +1041,16 @@ const CAREERS = [
         traits: [`Classified Competence (${c.name}): ${c.text}`]
       }))
     }]
+  },
+  {
+    id: 'acolyte',
+    name: ACOLYTE,
+    blurb: 'An Inquisitor\u2019s agent, aboard for reasons the Captain may not have been told. A Background says where you came from and a Role what you do; between them they set your Aptitudes, and those set what each advance costs you. From Dark Heresy 2 and its supplements, on this game\u2019s ranks and the same 500 starting XP as everyone else.',
+    skills: ['Literacy', 'Speak Language (Low Gothic)'],
+    talents: [],
+    // the kit comes with the Background
+    gear: '',
+    choices: ACOLYTE_CHOICES
   }
 ];
 
@@ -1919,6 +1933,11 @@ const CSS = `
 /* ---- advances tab ---- */
 .rt-advsum{margin:0 0 12px;font-size:13.5px;color:var(--parch-dim);}
 .rt-advsum b{color:var(--parch-ink);font-weight:600;}
+.rt-pack{margin:8px 0 2px;padding:2px 0 2px 11px;border-left:2px solid #8a6f31;}
+.rt-acotools{display:flex;flex-wrap:wrap;gap:8px;margin:8px 0 10px;align-items:center;}
+.rt-acotools .rt-field{flex:1 1 180px;width:auto;min-width:0;padding:8px 11px;font-size:15px;}
+.rt-acotools .rt-opts{margin:0;}
+.rt-adv-n small{display:block;font-size:12px;line-height:1.35;color:var(--parch-dim);font-weight:400;}
 .rt-over{color:var(--crimson);font-weight:600;}
 .rt-advrank{margin-bottom:14px;}
 .rt-advrank.locked{opacity:.5;}
@@ -3459,26 +3478,42 @@ function OptionCard({ item, selected, onSelect, choices, onChoose }) {
       {selected && (
         <div className="rt-detail" onClick={(e) => e.stopPropagation()}>
           {item.skills && <p className="rt-dl"><b>Skills</b> — {item.skills.join(', ')}</p>}
-          {item.talents && <p className="rt-dl"><b>Talents</b> — {item.talents.join(', ')}</p>}
+          {item.talents && item.talents.length > 0 && <p className="rt-dl"><b>Talents</b> — {item.talents.join(', ')}</p>}
           {item.traits && item.traits.map((t, i) => <p className="rt-dl" key={i}>{t}</p>)}
           {item.notes && item.notes.map((n, i) => <p className="rt-dl" key={'n' + i}>{n}</p>)}
           {item.gear && <p className="rt-dl"><b>Gear</b> — {item.gear}</p>}
           {item.woundText && <p className="rt-dl"><b>Wounds</b> — {item.woundText}</p>}
 
-          {(item.choices || []).map((c) => (
-            <div key={c.id}>
-              <div className="rt-choice-l">{c.label}</div>
-              <div className="rt-opts">
-                {c.options.map((o) => (
-                  <button
-                    key={o.label}
-                    className={'rt-opt' + (choices[c.id] === o.label ? ' on' : '')}
-                    onClick={() => onChoose(c.id, o.label)}
-                  >{o.label}</button>
-                ))}
+          {activeChoices(item, choices).map((c) => {
+            const on = c.options.find((o) => o.label === choices[c.id]);
+            return (
+              <div key={c.id}>
+                <div className="rt-choice-l">{c.label}</div>
+                <div className="rt-opts">
+                  {c.options.map((o) => (
+                    <button
+                      key={o.label}
+                      className={'rt-opt' + (choices[c.id] === o.label ? ' on' : '')}
+                      aria-pressed={choices[c.id] === o.label}
+                      onClick={() => onChoose(c.id, o.label)}
+                    >{o.label}</button>
+                  ))}
+                </div>
+                {/* An option with choices of its own is a package: say what is in it. */}
+                {on && on.choices && (
+                  <div className="rt-pack">
+                    {on.aptitudes && <p className="rt-dl"><b>Aptitudes</b>: {on.aptitudes.map((a) => (Array.isArray(a) ? a.join(' or ') : a)).join(', ')}</p>}
+                    {on.skills && on.skills.length > 0 && <p className="rt-dl"><b>Skills</b>: {on.skills.join(', ')}</p>}
+                    {on.talents && on.talents.length > 0 && <p className="rt-dl"><b>Talents</b>: {on.talents.join(', ')}</p>}
+                    {(on.traits || []).map((t) => <p className="rt-dl" key={t}>{t}</p>)}
+                    {on.gear && <p className="rt-dl"><b>Gear</b>: {on.gear}</p>}
+                    {(on.notes || []).map((n) => <p className="rt-dl" key={n}>{n}</p>)}
+                    {on.source && <p className="rt-psynote">{on.source}</p>}
+                  </div>
+                )}
               </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
       )}
     </div>
@@ -4414,7 +4449,7 @@ export default function RogueTraderBuilder({ me, cloud }) {
   const build = useMemo(() => {
     const out = {
       mods: {}, skills: [], talents: [], traits: [], notes: [],
-      profit: 0, bonusWounds: 0, bonusFate: 0, picked: {}
+      profit: 0, bonusWounds: 0, bonusFate: 0, picked: {}, gear: '', extraPicks: []
     };
     const addMods = (m) => { Object.entries(m || {}).forEach(([k, v]) => { out.mods[k] = (out.mods[k] || 0) + v; }); };
     const push = (arr, vals) => (vals || []).forEach((v) => { if (!arr.includes(v)) arr.push(v); });
@@ -4429,16 +4464,23 @@ export default function RogueTraderBuilder({ me, cloud }) {
       out.profit += item.profit || 0;
       out.bonusWounds += item.wounds || 0;
       out.bonusFate += item.fate || 0;
-      (item.choices || []).forEach((c) => {
-        const chosen = c.options.find((o) => o.label === choices[c.id]);
-        if (!chosen) return;
+      if (step.id === 'career') out.gear = item.gear || '';
+      chosenOptions(item, choices).forEach((chosen) => {
         addMods(chosen.mods);
         push(out.skills, chosen.skills); push(out.talents, chosen.talents);
         push(out.traits, chosen.traits); push(out.notes, chosen.notes);
         out.profit += chosen.profit || 0;
         out.bonusFate += chosen.fate || 0;
+        if (chosen.gear) out.gear = [out.gear, chosen.gear].filter(Boolean).join(' ');
       });
     });
+    if (isAcolyte(out.picked.career)) {
+      const bg = acolyteBackground(choices); const role = acolyteRole(choices);
+      if (bg) out.extraPicks.push({ label: 'Background', name: bg.label });
+      if (role) out.extraPicks.push({ label: 'Role', name: role.label });
+      const apt = acolyteAptitudes({ home: sel.home, choices });
+      if (apt.ready) out.extraPicks.push({ label: 'Aptitudes', name: apt.list.filter((x) => x !== 'General').join(', ') });
+    }
     return out;
   }, [sel, choices]);
 
@@ -4926,9 +4968,9 @@ export default function RogueTraderBuilder({ me, cloud }) {
   // weaponProfile()/armourProfile() already read, so the card only ever
   // lists what ground combat could actually resolve, not raw prose.
   const cardGear = useMemo(() => [
-    ...(career ? parseGear(career.gear).flat().filter((l) => !extras.gearDropped.includes(l)) : []),
+    ...parseGear(build.gear).flat().filter((l) => !extras.gearDropped.includes(l)),
     ...extras.gear
-  ], [career, extras.gear, extras.gearDropped]);
+  ], [build.gear, extras.gear, extras.gearDropped]);
   const cardWeapons = useMemo(() =>
     cardGear.filter((label) => gcWeaponProfile(label)), [cardGear]);
   const cardArmour = useMemo(() =>
@@ -5099,7 +5141,7 @@ export default function RogueTraderBuilder({ me, cloud }) {
           <DossierPane
             resetKey={charId}
             name={name} gender={gender} background={background} setBackground={setBackground}
-            build={build} totals={totals}
+            build={build} totals={totals} homeId={sel.home} choices={choices} onChoose={setChoice}
             ws={ws} onDamage={takeDamage} onAdjustMax={changeMax}
             fatePoints={fateShown} profitFactor={profitShown}
             corruption={corruption} insanity={insanity}
@@ -7537,7 +7579,7 @@ function CharacteristicsPane({ rolls, totals, mods, rollAll, rerollOne, home, wo
    nothing on paper can be stepped, rolled or removed.
    Takes the lists the dossier has already derived, so the two cannot disagree. */
 
-function PrintSheet({ name, career, picked, totals, mods, ws, fate, profit, xp, rank,
+function PrintSheet({ name, career, picked, extraPicks = [], totals, mods, ws, fate, profit, xp, rank,
   psyRating, corruption = 0, insanity = 0, skills, talents, traits, gear, powers, notes, advances, avatar }) {
   // A characteristic bonus is its tens digit, and every test at the table needs
   // it, so it is printed rather than left to be worked out.
@@ -7626,6 +7668,12 @@ function PrintSheet({ name, career, picked, totals, mods, ws, fate, profit, xp, 
               <dd>{picked[s.id].name}</dd>
             </React.Fragment>
           ))}
+          {extraPicks.map((p) => (
+            <React.Fragment key={p.label}>
+              <dt>{p.label}</dt>
+              <dd>{p.name}</dd>
+            </React.Fragment>
+          ))}
         </dl>
       </section>
 
@@ -7680,7 +7728,127 @@ const ADD_SOURCES = {
   notes:   { title: 'Add a note',     options: [] }
 };
 
-function DossierPaneBase({ name, gender, background, setBackground, build, totals, ws, onDamage, onAdjustMax, fatePoints, profitFactor,
+/* The Aptitudes an Acolyte holds, and the free ones still to be named. */
+function AptitudePicks({ acolyte, onChoose }) {
+  if (!acolyte.ready) return null;
+  return (
+    <div className="rt-advrank">
+      <div className="rt-sect-h">Aptitudes</div>
+      <p className="rt-advsum">{acolyte.list.join(', ')}</p>
+      {acolyte.picks.map((p) => (
+        <div key={p.id} className="rt-psyrow">
+          <select className="rt-select" value={p.value} aria-label={'Free Aptitude: ' + p.why}
+            onChange={(e) => onChoose(p.id, e.target.value)}>
+            <option value="">Choose a free Aptitude</option>
+            {p.options.map((o) => <option key={o} value={o}>{o}</option>)}
+          </select>
+          <span className="rt-psynote">{p.why}, so pick a characteristic you lack.</span>
+        </div>
+      ))}
+      <p className="rt-psynote">
+        Every advance has two Aptitudes. Hold both and it is at its cheapest; hold neither and it is at its dearest.
+        Changing one re-prices characteristics already bought, not Skills and Talents.
+      </p>
+    </div>
+  );
+}
+
+const ACO_KINDS = [['Skill', 'Skills'], ['Talent', 'Talents'], ['Technique', 'Psychic']];
+/* What an Acolyte may buy: the next step of every Skill, and every Talent the
+   Dark Heresy books offer, priced by Aptitude. Long, so it is searched. */
+function AcolyteAdvances({ acolyte, open, skills, talents, powers, totals, rank, remaining, owned, onBuy, onRefund }) {
+  const [kind, setKind] = useState('Skill');
+  const [query, setQuery] = useState('');
+  const [all, setAll] = useState(false);
+  const rows = useMemo(
+    () => acolyteAdvances({ aptitudes: acolyte.list, skills, talents, powers, totals }),
+    [acolyte.list.join(), skills.join(), talents.join(), powers.join(), totals]
+  );
+  if (!acolyte.ready) {
+    return <p className="rt-empty">Choose a Background and a Role on the Career step. They set your Aptitudes, and those set what each advance costs.</p>;
+  }
+  const kindOf = (a) => (a.psychic ? 'Technique' : a.type);
+  const kinds = ACO_KINDS.filter(([id]) => id !== 'Technique' || rows.some((a) => a.psychic));
+  const now = kinds.some(([id]) => id === kind) ? kind : 'Skill';
+  const words = query.trim().toLowerCase();
+  const status = (a) => advanceStatus(a, { rank, remaining, totals, owned });
+  const pool = rows.filter((a) => (words ? a.name.toLowerCase().includes(words) : kindOf(a) === now && a.rank <= rank));
+  // Unsearched, the dear ones are out of the way until asked for.
+  const shown = pool.filter((a) => words || all || a.match > 0)
+    .sort((a, b) => a.cost - b.cost || a.name.localeCompare(b.name));
+  const later = rows.filter((a) => kindOf(a) === now && a.rank > rank).length;
+  const dear = pool.length - shown.length;
+  return (
+    <>
+      {open.length > 0 && (
+        <p className="rt-advsum rt-altgrant">
+          Still to choose on the Career step: {open.map((c) => c.label.replace(/: one of$/, '')).join(', ')}.
+        </p>
+      )}
+      {owned.length > 0 && (
+        <div className="rt-advrank">
+          <div className="rt-sect-h">Bought</div>
+          <ul className="rt-advlist">
+            {owned.map((a) => {
+              const free = canRefund(a.name, owned);
+              return (
+                <li key={a.name} className="rt-adv owned">
+                  <span className="rt-adv-n">{a.name}</span>
+                  <span className="rt-entry-c">{a.type}</span>
+                  <span className="rt-adv-c">{a.cost}</span>
+                  <button className="rt-adv-b" disabled={!free} onClick={() => onRefund(a.name)}>Refund</button>
+                  {!free && <span className="rt-adv-p">Hand back what was bought on top of it first</span>}
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      )}
+      <div className="rt-advrank">
+        <div className="rt-sect-h">Open at Rank {romanRank(rank)}</div>
+        <div className="rt-acotools">
+          <div className="rt-opts">
+            {kinds.map(([id, label]) => (
+              <button key={id} className={'rt-opt' + (!words && now === id ? ' on' : '')} aria-pressed={!words && now === id}
+                onClick={() => { setKind(id); setQuery(''); }}>{label}</button>
+            ))}
+          </div>
+          <input className="rt-field" type="search" value={query} onChange={(e) => setQuery(e.target.value)}
+            placeholder="Search every rank" aria-label="Search advances" />
+        </div>
+        <ul className="rt-advlist">
+          {shown.map((a) => {
+            const st = status(a);
+            const why = st.lockedByRank ? `Rank ${romanRank(a.rank)} required`
+              : st.unmetChars.length ? 'Needs ' + st.unmetText
+                : st.unaffordable ? 'Not enough XP' : null;
+            const note = a.type === 'Talent' ? explainEntry(a.name).body : null;
+            return (
+              <li key={a.name} className={'rt-adv' + (st.blocked ? ' blocked' : '')}>
+                <span className="rt-adv-n">{a.name}{note && <small>{note}</small>}</span>
+                <span className="rt-entry-c" title={'Aptitudes: ' + a.aptitudes.join(', ')}>{a.psychic ? 'Psychic' : `${a.match} of 2`}</span>
+                <span className="rt-adv-c">{a.cost}</span>
+                <button className="rt-adv-b" disabled={st.blocked} onClick={() => onBuy(a)}>Buy</button>
+                {(why || st.namedPrereqs.length > 0) && (
+                  <span className="rt-adv-p">{why || 'Requires ' + st.namedPrereqs.join(', ')}</span>
+                )}
+              </li>
+            );
+          })}
+        </ul>
+        {!shown.length && <p className="rt-empty">{words ? 'Nothing by that name that you do not already have.' : 'Nothing here at this rank.'}</p>}
+        {!words && (dear > 0 || all) && (
+          <button className="rt-addbtn" onClick={() => setAll((v) => !v)}>
+            {all ? 'Hide what matches no Aptitude of yours' : `Show ${dear} more that match no Aptitude of yours`}
+          </button>
+        )}
+        {!words && later > 0 && <p className="rt-psynote">{later} more open at later ranks. Search to see them.</p>}
+      </div>
+    </>
+  );
+}
+
+function DossierPaneBase({ name, gender, background, setBackground, build, totals, homeId, choices, onChoose, ws, onDamage, onAdjustMax, fatePoints, profitFactor,
   corruption = 0, insanity = 0, onCorruption, onInsanity,
   avatar, setAvatar, extras, onAddExtra, onRemoveExtra,
   psyRating, onPsyRating, xp, onXp, onBuyAdvance, onRefundAdvance, onAltRank, onInquisition, onWeaponState,
@@ -7722,7 +7890,11 @@ function DossierPaneBase({ name, gender, background, setBackground, build, total
   const move = totals ? movementFor(Math.floor(totals.ag / 10)) : null;
 
   const charRank = rankForXp(xp);
-  const careerAdvances = allAdvances(career ? career.name : '');
+  // An Acolyte has no table: what they may buy, and for how much, is worked
+  // out from their Aptitudes and what the sheet already shows.
+  const acolyte = isAcolyte(career) ? acolyteAptitudes({ home: homeId, choices }) : null;
+  const careerAdvances = acolyte ? [] : allAdvances(career ? career.name : '');
+  const tierOf = (k) => (acolyte ? (acolyte.ready ? acolyteCharTier(acolyte.list, k) : null) : career ? tierFor(career.name, k) : null);
   const altRanks = career ? alternateRanksFor(career.name) : [];
   const altChosen = alternateRankByName(extras.altRank);
   const altTable = altChosen && altRanks.includes(altChosen) ? alternateAdvances(altChosen.name) : [];
@@ -7733,7 +7905,7 @@ function DossierPaneBase({ name, gender, background, setBackground, build, total
   // or swapped career re-prices whatever was already bought rather than
   // grandfathering the old cost in.
   const charAdvSpent = CHAR_KEYS.reduce((n, k) => {
-    const tier = career ? tierFor(career.name, k) : null;
+    const tier = tierOf(k);
     const count = extras.charAdvances[k] || 0;
     return n + (tier ? cumulativeAdvanceCost(tier, count) || 0 : 0);
   }, 0);
@@ -7773,7 +7945,7 @@ function DossierPaneBase({ name, gender, background, setBackground, build, total
   const allPowers = [...extras.powers, ...advPowers];
   const allNotes = [...build.notes, ...extras.notes];
   const allGear = [
-    ...(career ? parseGear(career.gear).flat().filter((l) => !extras.gearDropped.includes(l)) : []),
+    ...parseGear(build.gear).flat().filter((l) => !extras.gearDropped.includes(l)),
     ...extras.gear
   ];
   const gearCount = allGear.length;
@@ -8048,6 +8220,12 @@ function DossierPaneBase({ name, gender, background, setBackground, build, total
                   <span className="rt-entry-t">{build.picked[s.id].name}</span>
                 </li>
               ))}
+              {build.extraPicks.map((p) => (
+                <li key={p.label} className="rt-entry">
+                  <span className="rt-origin-k">{p.label}</span>
+                  <span className="rt-entry-t">{p.name}</span>
+                </li>
+              ))}
             </ul>
         )}
 
@@ -8093,7 +8271,7 @@ function DossierPaneBase({ name, gender, background, setBackground, build, total
 
         {tab === 'gear' && (
           career || extras.gear.length
-            ? <GearList gear={career ? career.gear : ''} extra={extras.gear}
+            ? <GearList gear={build.gear} extra={extras.gear}
                 hidden={extras.gearDropped}
                 onRemove={(v) => onRemoveExtra('gear', v)}
                 onDrop={(v) => onAddExtra('gearDropped', v)} />
@@ -8190,11 +8368,13 @@ function DossierPaneBase({ name, gender, background, setBackground, build, total
                 </span>
               </div>
 
+              {acolyte && <AptitudePicks acolyte={acolyte} onChoose={onChoose} />}
+
               <div className="rt-advrank">
                 <div className="rt-sect-h">Characteristic Advances</div>
                 <ul className="rt-advlist">
                   {CHAR_KEYS.map((k) => {
-                    const tier = tierFor(career.name, k);
+                    const tier = tierOf(k);
                     if (!tier) return null;
                     const count = extras.charAdvances[k] || 0;
                     const maxed = count >= ADVANCE_LEVELS.length;
@@ -8265,8 +8445,15 @@ function DossierPaneBase({ name, gender, background, setBackground, build, total
                 </div>
               )}
 
-              {onTheInquisitionPath(held) && (
+              {(acolyte || onTheInquisitionPath(held)) && (
                 <LegaturePanel legature={extras.inquisition} held={held} onChange={onInquisition} />
+              )}
+
+              {acolyte && (
+                <AcolyteAdvances acolyte={acolyte} open={openChoices(career, choices)} onChoose={onChoose}
+                  skills={allSkills} talents={allTalents} powers={allPowers} totals={totals}
+                  rank={charRank} remaining={remaining} owned={extras.advances}
+                  onBuy={onBuyAdvance} onRefund={onRefundAdvance} />
               )}
 
               {Array.from({ length: MAX_TABLED_RANK }, (_, i) => i + 1).map((r) => {
@@ -8422,7 +8609,7 @@ function DossierPaneBase({ name, gender, background, setBackground, build, total
       {/* Last child of .rt-dossier on purpose: the print rule hides every
           sibling, so anything added after this would print too. */}
       <PrintSheet
-        name={name} career={career} picked={build.picked}
+        name={name} career={career} picked={build.picked} extraPicks={build.extraPicks}
         totals={totals} mods={build.mods} ws={ws}
         fate={fatePoints} profit={profitFactor} xp={xp} rank={charRank}
         psyRating={psyRating} corruption={corruption} insanity={insanity} avatar={avatar}

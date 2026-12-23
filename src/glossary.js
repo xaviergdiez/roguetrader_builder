@@ -8,6 +8,7 @@
    can offer the right catalogue for the tab you are on. */
 
 import { TAU_TALENT_TEXT } from './tau.js';
+import { DH_TALENT_TEXT } from './dhtalents.js';
 
 export const SKILLS = {
   'Awareness': 'Notice what others miss — a hidden figure, a wrong sound, a detail out of place. Basic Skill, so anyone may attempt it.',
@@ -61,6 +62,7 @@ export const TALENTS = {
   'Nerves of Steel': 'You hold together under fire, resisting being pinned down and shrugging off terror that would break others.',
   'Paranoia': 'You assume threat everywhere, and are correspondingly hard to catch unready.',
   'Peer': 'A faction thinks well of you. Dealing with its members goes markedly easier.',
+  'Pistol and Basic Weapon Training': 'You are trained with that class of weapon in both its pistols and its rifles, and no longer suffer the penalty for firing either untrained.',
   'Pistol Weapon Training': 'You are trained with that class of pistol, and no longer suffer the penalty for firing it untrained.',
   'Psy Rating 2': 'Your psychic strength, rated. It sets how much power you can safely push through a psychic discipline.',
   'Pure Faith': 'Genuine, unfeigned belief in the Emperor — a shield against the warp that cynics cannot raise.',
@@ -103,7 +105,7 @@ export const POWERS = {
   'Eye of the Abyss': 'The pinnacle of the Warp Eye’s power — a look into the deepest currents of the immaterium that few Navigators ever risk, let alone master.'
 };
 
-export const GLOSSARY = { ...SKILLS, ...TALENTS, ...TAU_TALENT_TEXT, ...MISC, ...POWERS };
+export const GLOSSARY = { ...DH_TALENT_TEXT, ...SKILLS, ...TALENTS, ...TAU_TALENT_TEXT, ...MISC, ...POWERS };
 
 export const CHAR_GROUP = {
   ws: 'phys', s: 'phys', t: 'phys', ag: 'phys',

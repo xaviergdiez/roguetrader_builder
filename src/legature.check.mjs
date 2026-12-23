@@ -17,7 +17,7 @@ import { heldNames } from './elite.js';
   assert.match(r.grants, /Sigil of Question/);
 
   // Adept, Arbitrator, Cleric, Guardsman and Imperial Psyker, rendered as this app's careers.
-  for (const c of ['Seneschal', 'Arch-Militant', 'Missionary', 'Astropath Transcendent']) {
+  for (const c of ['Acolyte', 'Seneschal', 'Arch-Militant', 'Missionary', 'Astropath Transcendent']) {
     assert.ok(alternateRanksFor(c).some((x) => x.name === LEGATE), c + ' may take it');
   }
   for (const c of ['Explorator', 'Rogue Trader', 'Navigator', 'Void-Master']) {

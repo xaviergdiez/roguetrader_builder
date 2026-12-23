@@ -40,6 +40,7 @@ const CAREER_LORE = {
   orkfreebooter: "answered the call of loot and battle beyond the Waaagh!, chasing profit measured in scrap, teeth and unrepentant violence",
   krootmercenary: "took up contract-work for whoever paid in meat and ammunition, one gun among the Kroot mercenary companies hired across a hundred wars",
   drukharibeliever: "fought beneath a Kabal's banner, one blade among thousands loaned from Commorragh's endless internal war to whichever patron currently profited the Archon",
+  acolyte: "entered the service of an Inquisitor, for the asking, the watching and the burning that a rosette does not care to be seen at",
   taufirewarrior: "served as Fire Caste infantry seconded to alien company, disciplined and coordinated even far from the Water Caste's diplomacy and the Ethereals' guidance",
 };
 
@@ -99,6 +100,7 @@ const NAMES = {
   Missionary: "missionary", Navigator: "navigator", Seneschal: "seneschal",
   "Void-Master": "voidmaster",
   "Bladedancer": "bladedancer",
+  Acolyte: "acolyte",
   "Eldar Corsair": "eldarcorsair", "Ork Freebooter": "orkfreebooter",
   "Kroot Mercenary": "krootmercenary",
   "Drukhari Kabalite Warrior": "drukharibeliever",

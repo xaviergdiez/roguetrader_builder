@@ -213,9 +213,9 @@ export const ELITE_ADVANCES = [
     type: 'Skill',
     cost: 200,
     inquisition: 'craft',
-    careers: ['Seneschal', 'Missionary', 'Arch-Militant', 'Astropath Transcendent'],
+    careers: ['Acolyte', 'Seneschal', 'Missionary', 'Arch-Militant', 'Astropath Transcendent'],
     minRank: 2,
-    requires: 'Seneschal, Missionary, Arch-Militant or Astropath, Rank II',
+    requires: 'Acolyte, Seneschal, Missionary, Arch-Militant or Astropath, Rank II',
     effect: 'You are trained to read a subject rather than merely listen to one. +10 to '
       + 'Scrutiny when a subject is answering a direct question, and on a success the GM tells '
       + 'you not only whether they lied but which part of the answer they rehearsed.',
@@ -228,9 +228,9 @@ export const ELITE_ADVANCES = [
     type: 'Talent',
     cost: 300,
     inquisition: 'craft',
-    careers: ['Seneschal', 'Missionary', 'Arch-Militant', 'Void-Master'],
+    careers: ['Acolyte', 'Seneschal', 'Missionary', 'Arch-Militant', 'Void-Master'],
     minRank: 3,
-    requires: 'Seneschal, Missionary, Arch-Militant or Void-Master, Rank III',
+    requires: 'Acolyte, Seneschal, Missionary, Arch-Militant or Void-Master, Rank III',
     effect: 'Working a district rather than a person. One Inquiry Test covering a day’s '
       + 'canvassing returns a lead on each Degree of Success instead of a single answer, and '
       + 'a failure still names who refused to talk — which is a lead of its own.',
@@ -242,9 +242,9 @@ export const ELITE_ADVANCES = [
     type: 'Talent',
     cost: 300,
     inquisition: 'craft',
-    careers: ['Seneschal', 'Missionary', 'Explorator', 'Arch-Militant'],
+    careers: ['Acolyte', 'Seneschal', 'Missionary', 'Explorator', 'Arch-Militant'],
     minRank: 3,
-    requires: 'Seneschal, Missionary, Explorator or Arch-Militant, Rank III',
+    requires: 'Acolyte, Seneschal, Missionary, Explorator or Arch-Militant, Rank III',
     effect: 'You reconstruct an event from what it left behind. On a successful Search or '
       + 'Logic Test at the site of a killing, a ritual or a theft, you establish the order in '
       + 'which things happened; each further Degree of Success adds one detail, including '
@@ -258,9 +258,9 @@ export const ELITE_ADVANCES = [
     type: 'Skill',
     cost: 300,
     inquisition: 'craft',
-    careers: ['Seneschal', 'Missionary', 'Astropath Transcendent', 'Arch-Militant'],
+    careers: ['Acolyte', 'Seneschal', 'Missionary', 'Astropath Transcendent', 'Arch-Militant'],
     minRank: 3,
-    requires: 'Seneschal, Missionary, Astropath or Arch-Militant, Rank III',
+    requires: 'Acolyte, Seneschal, Missionary, Astropath or Arch-Militant, Rank III',
     effect: 'You know the marks: the eight-pointed star worked into a ledger’s margin, '
       + 'the wrong number of candles, a hymn with a verse that is not in the hymnal. A '
       + 'successful Forbidden Lore Test identifies which Ruinous Power or xenos influence a '
@@ -275,7 +275,7 @@ export const ELITE_ADVANCES = [
     type: 'Talent',
     cost: 400,
     inquisition: 'craft',
-    careers: ['Seneschal', 'Missionary', 'Arch-Militant', 'Astropath Transcendent'],
+    careers: ['Acolyte', 'Seneschal', 'Missionary', 'Arch-Militant', 'Astropath Transcendent'],
     minRank: 4,
     // Talented (Interrogation) is on the Legate Investigator's table.
     prereqElite: 'Talented (Interrogation)',
@@ -295,7 +295,7 @@ export const ELITE_ADVANCES = [
     // to afford the craft of the job without saving for the next title.
     cost: 400,
     inquisition: 'craft',
-    careers: ['Seneschal', 'Missionary', 'Arch-Militant', 'Astropath Transcendent'],
+    careers: ['Acolyte', 'Seneschal', 'Missionary', 'Arch-Militant', 'Astropath Transcendent'],
     minRank: 5,
     prereqElite: 'Legate Investigator',
     requires: 'Rank V, and the Legate Investigator rank before it',
@@ -316,7 +316,7 @@ export const ELITE_ADVANCES = [
     type: 'Trait',
     cost: 500,
     inquisition: 'rank',
-    careers: ['Seneschal', 'Missionary', 'Arch-Militant', 'Astropath Transcendent'],
+    careers: ['Acolyte', 'Seneschal', 'Missionary', 'Arch-Militant', 'Astropath Transcendent'],
     minRank: 6,
     prereqElite: 'Legate Investigator',
     requires: 'Rank VI, and the Legate Investigator rank before it',

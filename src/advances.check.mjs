@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import {
   CAREER_ADVANCES, CAREERS_WITH_TABLES, advancesFor, baseCareer,
-  parsePrereq, unmetCharPrereqs, MAX_TABLED_RANK
+  parsePrereq, unmetCharPrereqs, unmetText, MAX_TABLED_RANK
 } from './advances.js';
 
 // eight core careers, five xenos paths, and the Bladedancer archetype
@@ -96,6 +96,17 @@ assert.deepEqual(unmetCharPrereqs('BS 30 or WS 30', totals), [],
   'WS 31 satisfies the alternative even though BS 28 does not');
 // and when both halves fail, both are reported
 assert.equal(unmetCharPrereqs('BS 60 or WS 60', totals).length, 2);
+// "or" joins only its neighbours: the rest of the line still has to be met
+assert.deepEqual(unmetCharPrereqs('Ag 55, WS 50 or BS 50', { ag: 55, ws: 30, bs: 30 }),
+  [{ key: 'ws', min: 50 }, { key: 'bs', min: 50 }], 'Agility alone does not buy True Kin Nightmare');
+assert.deepEqual(unmetCharPrereqs('Ag 55, WS 50 or BS 50', { ag: 40, ws: 50, bs: 30 }), [{ key: 'ag', min: 55 }]);
+assert.deepEqual(unmetCharPrereqs('Ag 55, WS 50 or BS 50', { ag: 55, ws: 30, bs: 50 }), []);
+assert.deepEqual(unmetCharPrereqs('S 50, T 50, BS 50 or WS 50', { s: 50, t: 50, bs: 20, ws: 20 }).length, 2);
+assert.deepEqual(unmetCharPrereqs('WS 35 or BS 35, Ag 35', { ws: 20, bs: 20, ag: 35 }).length, 2, 'whichever end of the line the "or" is');
+assert.equal(unmetText('Ag 55, WS 50 or BS 50', { ag: 40, ws: 30, bs: 30 }), 'AG 55, WS 50 or BS 50');
+assert.equal(unmetText('Ag 55, WS 50 or BS 50', { ag: 55, ws: 50, bs: 30 }), '');
+// a named alternative is for a human to confirm, so it never blocks
+assert.deepEqual(unmetCharPrereqs('Fel 60 or Peer', totals), []);
 // named-only prerequisites are never a characteristic failure
 assert.deepEqual(unmetCharPrereqs('Mechanicus Implants', totals), []);
 assert.deepEqual(unmetCharPrereqs('Int 30', null), []);

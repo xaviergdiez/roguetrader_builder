@@ -1126,15 +1126,31 @@ export function parsePrereq(text) {
   return out;
 }
 
-// Which characteristic requirements a set of totals fails. With "or", meeting
-// any one is enough, so nothing is reported unless all of them fail.
-export function unmetCharPrereqs(text, totals) {
-  const { chars, anyOf } = parsePrereq(text);
-  if (!chars.length || !totals) return [];
-  const failed = chars.filter((c) => (totals[c.key] || 0) < c.min);
-  if (anyOf && failed.length < chars.length) return [];
-  return failed;
+// A requirement line is a list, and "or" joins only its two neighbours:
+// "Ag 55, WS 50 or BS 50" is Agility AND one of the two. Each entry is one
+// item of the list, as its alternatives.
+const requirementGroups = (text) => String(text || '').split(',')
+  .map((part) => part.split(/ or /i).map((p) => p.trim()).filter(Boolean))
+  .filter((g) => g.length);
+
+// The items of the list that these totals fail, each as its characteristics.
+// An item with a named alternative ("Fel 40 or Peer") is never failed here:
+// the name is for a human to confirm, as named requirements are throughout.
+function failedGroups(text, totals) {
+  if (!totals) return [];
+  return requirementGroups(text)
+    .map((g) => parsePrereq(g.join(' or ')))
+    .filter((g) => g.chars.length && !g.others.length && g.chars.every((c) => (totals[c.key] || 0) < c.min))
+    .map((g) => g.chars);
 }
+
+// Which characteristic requirements a set of totals fails. Meeting one
+// alternative is enough for that item, so nothing of it is reported unless all fail.
+export const unmetCharPrereqs = (text, totals) => failedGroups(text, totals).flat();
+
+// The same, as the sheet says it: "AG 55, WS 50 or BS 50".
+export const unmetText = (text, totals) => failedGroups(text, totals)
+  .map((g) => g.map((c) => `${c.key.toUpperCase()} ${c.min}`).join(' or ')).join(', ');
 
 /* Whether a character may take an advance, and if not, why not.
    Three things block a purchase outright, and all three are rules rather than
@@ -1153,6 +1169,7 @@ export function advanceStatus(advance, ctx) {
     lockedByRank,
     unaffordable,
     unmetChars,
+    unmetText: unmetText(advance.prereq, totals),
     namedPrereqs: parsePrereq(advance.prereq).others,
     // owned advances are always removable, so blocking only applies to buying
     blocked: !isOwned && (lockedByRank || unaffordable || unmetChars.length > 0)

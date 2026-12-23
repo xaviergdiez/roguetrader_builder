@@ -8286,7 +8286,7 @@ function DossierPaneBase({ name, gender, background, setBackground, build, total
                         const why = st.owned ? null
                           : st.lockedByRank ? `Rank ${romanRank(a.rank)} required`
                             : st.unmetChars.length
-                              ? 'Needs ' + st.unmetChars.map((c) => c.key.toUpperCase() + ' ' + c.min).join(', ')
+                              ? 'Needs ' + st.unmetText
                               : st.unaffordable ? 'Not enough XP' : null;
                         return (
                           <li key={a.name}
@@ -8322,7 +8322,7 @@ function DossierPaneBase({ name, gender, background, setBackground, build, total
                       const why = st.owned ? null
                         : st.lockedByRank ? `Rank ${romanRank(a.rank)} required`
                           : st.unmetChars.length
-                            ? 'Needs ' + st.unmetChars.map((c) => c.key.toUpperCase() + ' ' + c.min).join(', ')
+                            ? 'Needs ' + st.unmetText
                             : st.unaffordable ? 'Not enough XP' : null;
                       return (
                         <li key={a.name}

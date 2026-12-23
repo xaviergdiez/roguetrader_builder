@@ -100,6 +100,7 @@ unverified, so an unverified account cannot claim your `OWNER_EMAIL`.
 | `GOOGLE_CLIENT_ID` / `_SECRET` | step 3 | sign-in |
 | `OWNER_EMAIL` | step 3 | signup gate — delete to open registration |
 | `GEMINI_API_KEY` | you | portrait generation — without it that one button returns 503 |
+| `MYTHWIRED_SECRET` | you, optional | the shared sign-in for every mythwired.com app. The steps are in the README of `xaviergdiez/blackstone` |
 
 Mirror them into `.env.local` for `vercel dev`. See [.env.example](.env.example).
 

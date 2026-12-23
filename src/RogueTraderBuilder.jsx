@@ -4861,6 +4861,24 @@ export default function RogueTraderBuilder({ me, cloud }) {
     return true;
   };
 
+  /* A link straight to one character, #/char/<id>: what mythwired.com's list of
+     everyone's characters points at. Used once and taken off the address, so a
+     reload stays on whatever is open by then. A different sheet on the screen may
+     hold work not saved to the roster, so it is not replaced without asking. */
+  const linked = useRef((window.location.hash.match(/^#\/char\/([A-Za-z0-9_-]{1,64})$/) || [])[1] || null);
+  useEffect(() => {
+    const id = linked.current;
+    if (!id || !loaded) return;
+    const entry = roster.find((x) => x.id === id);
+    if (!entry) return;                       // the list is still on its way
+    linked.current = null;
+    window.history.replaceState(null, '', window.location.pathname + window.location.search);
+    if (id === charId) { setStepIx(7); return; }
+    const inHand = Boolean(name || Object.values(sel).some(Boolean));
+    if (inHand && !window.confirm(`Open ${entry.name}? Anything on the current sheet that you have not saved to the roster will be lost.`)) return;
+    openCharacter(id);
+  }, [roster, loaded]);
+
   const deleteCharacter = async (id) => {
     const c = roster.find((x) => x.id === id);
     const label = c ? c.name : 'this character';
@@ -5816,6 +5834,7 @@ function RosterDialogBase({ roster, currentId, onSave, onOpen, onDelete, onNew, 
       {me && (
         <div className="rt-signed">
           <span className="rt-signed-e">{me.email}</span>
+          {!me.gm && <a className="rt-opt" style={{ textDecoration: 'none' }} href="/api/auth/google?gm=1">Switch to Game Master</a>}
           <button className="rt-opt" onClick={signOut}>Sign out</button>
         </div>
       )}

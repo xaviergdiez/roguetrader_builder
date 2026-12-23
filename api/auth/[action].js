@@ -9,7 +9,9 @@ import {
   getUser,
   updateUser,
   signInRecord,
+  setDoor,
 } from "../../lib/auth.js";
+import { sharedUser, hubSignIn } from "../../lib/mythwired.js";
 
 const GOOGLE_AUTH = "https://accounts.google.com/o/oauth2/v2/auth";
 const GOOGLE_TOKEN = "https://oauth2.googleapis.com/token";
@@ -52,6 +54,14 @@ export default async function handler(req, res) {
   const { action } = req.query;
 
   if (action === "google") {
+    // On mythwired.com everyone signs in at one door. Which of this app's own two they
+    // chose is remembered here, and an account already signed in just changes door.
+    const shared = sharedUser(req);
+    const hub = shared ? null : hubSignIn(req);
+    if (shared || hub) {
+      setDoor(res, req.query.gm === "1");
+      return res.redirect(302, hub || "/");
+    }
     if (missingEnv(res, "GOOGLE_CLIENT_ID")) return;
     // Which door: /api/auth/google is a player, ?gm=1 is the GM. The intent
     // rides inside `state` rather than a second cookie, so it is still the
@@ -141,7 +151,13 @@ export default async function handler(req, res) {
   if (action === "me") {
     const rec = await getSessionRecord(req);
     if (!rec || !rec.uid) return res.status(401).json({ error: "unauthenticated" });
-    const user = await getUser(rec.uid);
+    let user = await getUser(rec.uid);
+    // Someone who signed in at mythwired.com never passed through the callback here,
+    // so their record is made the first time the app sees them.
+    const shared = sharedUser(req);
+    if (shared && !user?.email) {
+      ({ user } = await updateUser(rec.uid, (u) => { Object.assign(u, signInRecord(u, shared)); }));
+    }
     return res.status(200).json({
       uid: rec.uid, email: user?.email, name: user?.name, gm: rec.gm
     });

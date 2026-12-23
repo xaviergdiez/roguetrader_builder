@@ -14,8 +14,14 @@ import { createPortal } from 'react-dom';
    the popup is just another place to paint it. Nothing is serialised,
    nothing is synchronised, and the map cannot disagree with itself. */
 
-export default function MapWindow({ title = 'Battle map', name = 'rt-battlemap', width = 1400, height = 900, onClose, children }) {
+/* `bindFrame`, when given, puts everything in the window inside one frame
+   that fills it, and is called with that frame and the window to keep it
+   drawn as it should be (keystone.js warps the boarding map's frame for a
+   projector at a slant). The frame is there from the start, warped or not,
+   so switching the warp on and off never remounts what is inside it. */
+export default function MapWindow({ title = 'Battle map', name = 'rt-battlemap', width = 1400, height = 900, onClose, bindFrame = null, children }) {
   const [container, setContainer] = useState(null);
+  const [frame, setFrame] = useState(null);
 
   useEffect(() => {
     // Opened at the size of the screen it was opened from, not a fixed
@@ -54,7 +60,8 @@ export default function MapWindow({ title = 'Battle map', name = 'rt-battlemap',
     // styles failed to copy rather than like a missing class.
     body.className = 'rt-root rt-mapwin';
     body.style.margin = '0';
-    body.style.padding = '10px';
+    // With a frame the frame keeps the margin, so that it can fill the window.
+    body.style.padding = bindFrame ? '0' : '10px';
     body.style.background = '#05070a';
     setContainer(body);
 
@@ -78,11 +85,17 @@ export default function MapWindow({ title = 'Battle map', name = 'rt-battlemap',
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  useEffect(() => {
+    if (!frame || !bindFrame) return undefined;
+    return bindFrame(frame, frame.ownerDocument.defaultView);
+  }, [frame, bindFrame]);
+
   if (!container) return null;
   // The popup's own window, so anything inside can bind keys and listeners
   // to the window the user is actually looking at rather than this one.
+  const inside = typeof children === 'function' ? children(container.ownerDocument.defaultView) : children;
   return createPortal(
-    typeof children === 'function' ? children(container.ownerDocument.defaultView) : children,
+    bindFrame ? <div className="rt-mapwin-frame" ref={setFrame}>{inside}</div> : inside,
     container
   );
 }

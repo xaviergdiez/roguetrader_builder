@@ -49,6 +49,7 @@ import useBackdropMedia from './useBackdropMedia.js';
 import { measureMedia } from './measureMedia.js';
 import { readUvtt, uvttToMap, mapToUvtt, UVTT_METRES_PER_SQUARE } from './uvtt.js';
 import { runFrames, reveal } from './gsapcdn.js';
+import { keystoneMatrix, keystoneState, applyH, layoutOffset } from './keystone.js';
 import { drawDoor } from './doorart.js';
 import { PROP_TYPES, PROP_GROUPS, PROP_SHEETS, propTypeById, readProp, propAt, propSquares, newPropId, PROP_TURN, PROP_STEP, PROP_SCALE_MIN, PROP_SCALE_MAX } from './props.js';
 import { drawPropArt } from './propart.js';
@@ -2233,14 +2234,38 @@ export default function BattleMap({
 
   /* ---- input ---- */
 
+  /* THE KEYSTONE (keystone.js). In its own window the map may be drawn
+     through a warp, so that a projector at a slant lays it down square. The
+     browser hit-tests through the warp, but this file works out positions
+     for itself, from where the pointer is and where the stage sits, and read
+     off the warped screen those land a square or two from where they were
+     aimed (85px out on a modest tilt). So every pointer is taken back through
+     the warp first, and every box is measured as laid out, before the warp:
+     flat. With no warp both are exactly what they always were. */
+  const warpNow = () => (win ? keystoneMatrix(keystoneState().keystone, win.innerWidth, win.innerHeight) : null);
+  const flatPoint = (e) => {
+    const wp = warpNow();
+    if (!wp) return { x: e.clientX, y: e.clientY };
+    const [x, y] = applyH(wp.inv, e.clientX, e.clientY);
+    return { x, y };
+  };
+  const flatRect = (el) => {
+    const root = warpNow() && el.closest('.rt-mapwin-frame');
+    if (!root) return el.getBoundingClientRect();
+    // The frame fills the window from its top left, so its box is the screen's.
+    const o = layoutOffset(el, root);
+    return { left: o.x, top: o.y, width: el.offsetWidth, height: el.offsetHeight };
+  };
+
   // Which square a pointer event is over. Worked out from where the stage is
   // scrolled to, because the canvas is only a window onto the deck.
   const posFromEvent = (e) => {
     const stage = stageRef.current;
     if (!stage) return null;
-    const rect = stage.getBoundingClientRect();
-    const sx = e.clientX - rect.left - stage.clientLeft + stage.scrollLeft;
-    const sy = e.clientY - rect.top - stage.clientTop + stage.scrollTop;
+    const rect = flatRect(stage);
+    const p = flatPoint(e);
+    const sx = p.x - rect.left - stage.clientLeft + stage.scrollLeft;
+    const sy = p.y - rect.top - stage.clientTop + stage.scrollTop;
     const x = Math.floor(sx / zoom / px);
     const y = Math.floor(sy / zoom / px);
     if (x < 0 || y < 0 || x >= m.cols || y >= m.rows) return null;
@@ -2252,10 +2277,11 @@ export default function BattleMap({
   const fracFromEvent = (e) => {
     const stage = stageRef.current;
     if (!stage) return null;
-    const rect = stage.getBoundingClientRect();
+    const rect = flatRect(stage);
+    const p = flatPoint(e);
     return {
-      x: (e.clientX - rect.left - stage.clientLeft + stage.scrollLeft) / zoom / px,
-      y: (e.clientY - rect.top - stage.clientTop + stage.scrollTop) / zoom / px
+      x: (p.x - rect.left - stage.clientLeft + stage.scrollLeft) / zoom / px,
+      y: (p.y - rect.top - stage.clientTop + stage.scrollTop) / zoom / px
     };
   };
   const edgeFromEvent = (e) => {
@@ -2993,13 +3019,15 @@ export default function BattleMap({
     const onDown = (e) => {
       if (!armed() || e.button !== 0) return;
       e.preventDefault(); e.stopPropagation();
-      drag = { x: e.clientX, y: e.clientY, left: el.scrollLeft, top: el.scrollTop };
+      const p = flatPoint(e);
+      drag = { x: p.x, y: p.y, left: el.scrollLeft, top: el.scrollTop };
       cursor('panning');
     };
     const onMove = (e) => {
       if (!drag) return;
-      el.scrollLeft = drag.left - (e.clientX - drag.x);
-      el.scrollTop = drag.top - (e.clientY - drag.y);
+      const p = flatPoint(e);
+      el.scrollLeft = drag.left - (p.x - drag.x);
+      el.scrollTop = drag.top - (p.y - drag.y);
     };
     const onUp = () => {
       if (!drag) return;
@@ -5059,7 +5087,7 @@ export default function BattleMap({
     if (!el) return undefined;
     const w = win || window;
     const sizeStage = () => {
-      const top = el.getBoundingClientRect().top;
+      const top = flatRect(el).top;
       const next = Math.max(240, Math.round(w.innerHeight - top - 14));
       if (Math.abs(el.clientHeight - next) > 1) el.style.height = next + 'px';
     };
@@ -5108,12 +5136,12 @@ export default function BattleMap({
   /* Zooms to `target`, holding the point under (clientX, clientY) still. The
      wheel passes the pointer; the buttons pass the middle of the stage. Only
      refs and setters are touched, so the effect below can keep the copy it
-     was bound with. */
+     was bound with. The point is flat (flatPoint), like the box. */
   const zoomAt = (target, clientX, clientY) => {
     const el = stageRef.current;
     if (!el) return;
     const w = win || window;
-    const box = el.getBoundingClientRect();
+    const box = flatRect(el);
     const px0 = clientX === undefined ? box.left + el.clientWidth / 2 : clientX;
     const py0 = clientY === undefined ? box.top + el.clientHeight / 2 : clientY;
     const atX = px0 - box.left + el.scrollLeft;
@@ -5154,7 +5182,8 @@ export default function BattleMap({
       if (rightHeld) { rightZoomedRef.current = true; setMenu(null); }
       // A pinch arrives as many small deltas; a wheel notch as one large one.
       const step = e.ctrlKey ? Math.exp(-e.deltaY * 0.01) : (e.deltaY < 0 ? 1.12 : 1 / 1.12);
-      zoomAt(zoomRef.current * step, e.clientX, e.clientY);
+      const p = flatPoint(e);
+      zoomAt(zoomRef.current * step, p.x, p.y);
     };
     /* The right button does two things here: with the wheel it zooms, on its
        own it opens the menu. Which one it was is only known once the button
@@ -5167,8 +5196,11 @@ export default function BattleMap({
       if (rightZoomedRef.current) { rightZoomedRef.current = false; pending = null; return; }
       if (e.ctrlKey) return;
       const cell = cellAtRef.current ? cellAtRef.current(e) : null;
-      if ((e.buttons & 2) === 2) { pending = { x: e.clientX, y: e.clientY, cell }; return; }
-      setMenu({ x: e.clientX, y: e.clientY, cell });
+      // Where the menu opens, flat: inside a warped frame it is placed in the
+      // frame's own pixels, and drawn through the warp to under the pointer.
+      const p = flatPoint(e);
+      if ((e.buttons & 2) === 2) { pending = { x: p.x, y: p.y, cell }; return; }
+      setMenu({ x: p.x, y: p.y, cell });
     };
     const onMouseUp = (e) => {
       if (e.button !== 2) return;
@@ -6657,7 +6689,7 @@ export default function BattleMap({
     const el = menuRef.current;
     if (!el) return;
     const w = win || window;
-    const r = el.getBoundingClientRect();
+    const r = flatRect(el);
     setMenuAt({
       x: Math.max(4, Math.min(menu.x, w.innerWidth - r.width - 4)),
       y: Math.max(4, Math.min(menu.y, w.innerHeight - r.height - 4))
@@ -7887,14 +7919,15 @@ export default function BattleMap({
                 className="rt-bm-crop"
                 style={{ width: CROP_BOX, height: CROP_BOX }}
                 onPointerDown={(e) => {
-                  dragRef.current = { x: e.clientX, y: e.clientY };
+                  dragRef.current = flatPoint(e);
                   e.currentTarget.setPointerCapture(e.pointerId);
                 }}
                 onPointerMove={(e) => {
                   const d = dragRef.current;
                   if (!d) return;
-                  const dx = e.clientX - d.x, dy = e.clientY - d.y;
-                  dragRef.current = { x: e.clientX, y: e.clientY };
+                  const p = flatPoint(e);
+                  const dx = p.x - d.x, dy = p.y - d.y;
+                  dragRef.current = p;
                   setCrop((c) => (c ? { ...c, ...dragBy(c, dx, dy) } : c));
                 }}
                 onPointerUp={() => { dragRef.current = null; }}

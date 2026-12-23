@@ -1,4 +1,5 @@
-// Minimal Chrome DevTools Protocol driver (Node 22: global fetch + WebSocket). Headless, one page.
+// Minimal Chrome DevTools Protocol driver (Node 22: global fetch + WebSocket). Headless; one page,
+// and any window the app opens from it (attach).
 import { spawn } from 'node:child_process';
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -31,6 +32,23 @@ export async function launch({ port = 9333, width = 1500, height = 1000 } = {}) 
     await sleep(200);
   }
   const page = targets.find((t) => t.type === 'page');
+  const d = await drive(page, { width, height });
+  const close = async () => { try { d.ws.close(); } catch { /* */ } proc.kill(); };
+  // Another window of this browser, such as one the app opened, once it is there.
+  const attach = async (pick, ms = 10000) => {
+    for (const start = Date.now(); Date.now() - start < ms;) {
+      const all = await (await fetch(`http://127.0.0.1:${port}/json`)).json();
+      const t = all.find((x) => x.type === 'page' && x.id !== page.id && pick(x));
+      if (t) return drive(t, {});
+      await sleep(200);
+    }
+    throw new Error('no such window opened');
+  };
+  return { ...d, close, attach };
+}
+
+// One page, driven: evaluate in it, click and type into it, take its picture.
+async function drive(page, { width, height }) {
   const ws = new WebSocket(page.webSocketDebuggerUrl);
   await new Promise((r) => ws.addEventListener('open', r));
   let id = 0;
@@ -43,7 +61,8 @@ export async function launch({ port = 9333, width = 1500, height = 1000 } = {}) 
   });
   const send = (method, params = {}) => new Promise((res, rej) => { const i = ++id; pending.set(i, { res, rej }); ws.send(JSON.stringify({ id: i, method, params })); });
   await send('Page.enable'); await send('Runtime.enable');
-  await send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
+  // A window the app opened keeps the size it was opened at.
+  if (width && height) await send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
   const errors = [];
   listeners.push((msg) => {
     if (msg.method === 'Runtime.exceptionThrown') errors.push(msg.params.exceptionDetails.exception?.description || msg.params.exceptionDetails.text);
@@ -58,6 +77,5 @@ export async function launch({ port = 9333, width = 1500, height = 1000 } = {}) 
   const mouse = async (type, x, y, extra = {}) => send('Input.dispatchMouseEvent', { type, x, y, button: 'left', buttons: type === 'mouseReleased' ? 0 : 1, clickCount: 1, ...extra });
   const VK = { ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40, Delete: 46, Escape: 27, z: 90, m: 77, f: 70, e: 69, o: 79, r: 82, h: 72, Backspace: 8 };
   const key = async (k, extra = {}) => { const base = { key: k, code: k.length === 1 ? 'Key' + k.toUpperCase() : k, windowsVirtualKeyCode: VK[k] || 0, ...extra }; await send('Input.dispatchKeyEvent', { type: 'keyDown', ...base }); await send('Input.dispatchKeyEvent', { type: 'keyUp', ...base }); };
-  const close = async () => { try { ws.close(); } catch { /* */ } proc.kill(); };
-  return { send, evaluate, shot, mouse, key, close, errors, sleep };
+  return { send, evaluate, shot, mouse, key, errors, sleep, ws, close: async () => { try { ws.close(); } catch { /* */ } } };
 }

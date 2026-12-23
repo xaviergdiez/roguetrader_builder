@@ -22,6 +22,8 @@ import {
   homebrewIds, describeRestore, reindexTried, markReindexTried
 } from './heal.js';
 import MapWindow from './MapWindow.jsx';
+import KeystonePanel, { KeystonePattern } from './KeystonePanel.jsx';
+import { bindFrame } from './keystone.js';
 import InquisitionCard from './InquisitionCard.jsx';
 import LegaturePanel from './LegaturePanel.jsx';
 import { armourSummary, parseArmour, soakAt } from './armour.js';
@@ -2624,6 +2626,44 @@ const CSS = `
 /* With the controls floating, the deck has the window to itself. */
 .rt-bm-win .rt-bm-stage{height:calc(100vh - 24px);}
 .rt-mapwin::after{content:none;}
+/* THE KEYSTONE (keystone.js). The boarding map's window holds everything in
+   one frame that fills it, so the frame can be drawn through a warp for a
+   projector at a slant. Fixed, so it is the window's size whatever is inside,
+   and the containing block for anything fixed inside it once it is warped;
+   it keeps the window's margin, and scrolls nothing (the options scroll in
+   their own box). */
+.rt-mapwin-frame{position:fixed;inset:0;overflow:hidden;padding:10px;box-sizing:border-box;
+  transform-origin:0 0;}
+/* The frame drawn on the table while its corners are set: amber, the
+   corners numbered as in the panel. */
+.rt-ks-pattern{position:absolute;inset:0;z-index:95;pointer-events:none;
+  border:6px solid #f0b43c;box-sizing:border-box;}
+.rt-ks-pattern svg{position:absolute;inset:0;width:100%;height:100%;}
+.rt-ks-pattern line{stroke:rgba(240,180,60,.5);stroke-width:1.5;vector-effect:non-scaling-stroke;}
+.rt-ks-pattern line.mid{stroke:#f0b43c;stroke-width:3;}
+.rt-ks-c{position:absolute;width:56px;height:56px;display:grid;place-items:center;
+  background:#f0b43c;color:#05070a;font:700 30px/1 var(--mono);}
+.rt-ks-c1{left:0;top:0;}.rt-ks-c2{right:0;top:0;}.rt-ks-c3{right:0;bottom:0;}.rt-ks-c4{left:0;bottom:0;}
+/* The panel on the GM's screen. */
+.rt-ks-btns{display:flex;gap:8px;align-items:center;}
+.rt-ks{border:1px solid var(--brass);background:rgba(0,0,0,.25);padding:10px 12px;margin-bottom:10px;}
+/* Content-box: the handles are placed in exactly the width and height given,
+   so the border goes outside them, not inside. */
+.rt-ks-preview{position:relative;margin:8px 0;box-sizing:content-box;border:1px solid var(--brass-dim);
+  background-color:#05070a;touch-action:none;
+  background-image:linear-gradient(rgba(212,175,55,.09) 1px,transparent 1px),
+    linear-gradient(90deg,rgba(212,175,55,.09) 1px,transparent 1px);
+  background-size:10% 10%;}
+.rt-ks-quad{position:absolute;left:0;top:0;pointer-events:none;overflow:visible;}
+.rt-ks-quad polygon{fill:rgba(240,180,60,.12);stroke:#f0b43c;stroke-width:2;}
+.rt-ks.off .rt-ks-quad polygon{stroke-dasharray:5 4;opacity:.6;}
+.rt-ks-handle{position:absolute;width:26px;height:26px;margin:-13px 0 0 -13px;padding:0;
+  border-radius:50%;border:2px solid #f0b43c;background:rgba(5,7,10,.85);color:#f0b43c;
+  font:700 12px/1 var(--mono);cursor:grab;touch-action:none;}
+.rt-ks-handle:active{cursor:grabbing;}
+.rt-ks-handle.on{background:#f0b43c;color:#05070a;}
+.rt-ks-handle.refused{border-color:#e74c3c;background:#e74c3c;color:#fff;}
+.rt-ks-read{font-family:var(--mono);}
 /* The canvas is a window onto the deck, not the deck: it sticks to the
    top-left of whatever is scrolled into view and is redrawn for it. The
    wrapper beside it holds the scrollable size. */
@@ -5246,6 +5286,8 @@ export default function RogueTraderBuilder({ me, cloud }) {
       {mapWindow && (
         <MapWindow
           title="Boarding map"
+          /* Drawn through the keystone (keystone.js), for a projector at a slant. */
+          bindFrame={bindFrame}
           onClose={(why) => {
             setMapWindow(false);
             if (why === 'blocked') {
@@ -5256,6 +5298,7 @@ export default function RogueTraderBuilder({ me, cloud }) {
           {(win) => (<>
             {tableHandout && <TableHandout handout={tableHandout} onClose={() => setTableHandout(null)} />}
             <Curtain down={curtain} />
+            <KeystonePattern />
             <BattleMap
               map={activeMap}
               onChange={setActiveMap}
@@ -10634,6 +10677,8 @@ function GmPanelBase({ printCrew = [], onLore, fleet, setFleet, combat, setComba
   const [eventId, setEventId] = useState('macro_strike');
   const [eventAmount, setEventAmount] = useState(5);
   const [gmTab, setGmTab] = useState('fleet');
+  // The keystone's corners (KeystonePanel), offered while the map has a window.
+  const [keystoneOpen, setKeystoneOpen] = useState(false);
   // The last rolled star system. Local to this dashboard: it is reference
   // the GM reads out, not state the table shares. A system a chart was built
   // from is kept with the combat state (never sent to the shared ship), so
@@ -11769,12 +11814,26 @@ function GmPanelBase({ printCrew = [], onLore, fleet, setFleet, combat, setComba
       {gmTab === 'map' && (<>
         <div className="rt-sechead">
           <h4>Boarding map</h4>
-          <button type="button" className="rt-btn"
-            onClick={() => { setMapErr(''); setMapWindow(true); }}
-            disabled={mapWindow}>
-            {mapWindow ? 'Running in its own window' : 'Open in its own window'}
-          </button>
+          <div className="rt-ks-btns">
+            {/* The frame straightened for a projector at a slant. Only with the
+                window open: it is that window that is warped, and the frame is
+                lined up by watching it on the table. */}
+            {mapWindow && (
+              <button type="button" className={'rt-btn ghost' + (keystoneOpen ? ' on' : '')}
+                aria-pressed={keystoneOpen}
+                onClick={() => setKeystoneOpen((v) => !v)}
+                title="Straighten the projected frame: drag its corners onto the table's">
+                Keystone
+              </button>
+            )}
+            <button type="button" className="rt-btn"
+              onClick={() => { setMapErr(''); setMapWindow(true); }}
+              disabled={mapWindow}>
+              {mapWindow ? 'Running in its own window' : 'Open in its own window'}
+            </button>
+          </div>
         </div>
+        {mapWindow && keystoneOpen && <KeystonePanel onClose={() => setKeystoneOpen(false)} />}
         {mapErr ? <p className="rt-warn">{mapErr}</p> : null}
         {groundErr ? <p className="rt-warn">{groundErr}</p> : null}
         {deckErr ? <p className="rt-warn">{deckErr}</p> : null}

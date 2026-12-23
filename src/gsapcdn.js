@@ -52,6 +52,40 @@ export function loadGsap() {
   return loading;
 }
 
+/* Draggable, GSAP's own dragging, for handles the GM pulls about (the
+   keystone's corners). Same build and the same rules: pinned with its hash,
+   loaded into this window only, never waited on. Null when it cannot be had,
+   and the caller keeps a way that needs no library (the arrow keys). */
+export const DRAGGABLE_URL = `https://cdnjs.cloudflare.com/ajax/libs/gsap/${GSAP_VERSION}/Draggable.min.js`;
+export const DRAGGABLE_INTEGRITY = 'sha512-G7Wpe/pbg+zjyyM9HgQY6kacLAy+580lmA8DUXmZtioTI5FkaCRoLOaCLoeblrZABs7KZFD03cfSV9j7nmwxfw==';
+let dragLoading = null;
+export function loadDraggable() {
+  const w = home();
+  if (!w || !w.document) return Promise.resolve(null);
+  if (w.gsap && w.Draggable) return Promise.resolve(w.Draggable);
+  if (dragLoading) return dragLoading;
+  dragLoading = loadGsap().then((gsap) => (!gsap ? null : new Promise((resolve) => {
+    const s = w.document.createElement('script');
+    const settle = (d) => { clearTimeout(timer); resolve(d); };
+    const timer = setTimeout(() => settle(null), GSAP_WAIT_MS);
+    s.src = DRAGGABLE_URL;
+    s.async = true;
+    s.crossOrigin = 'anonymous';
+    s.integrity = DRAGGABLE_INTEGRITY;
+    s.onload = () => {
+      if (w.Draggable) gsap.registerPlugin(w.Draggable);
+      settle(w.Draggable || null);
+    };
+    s.onerror = () => { s.remove(); settle(null); };
+    w.document.head.appendChild(s);
+  }))).then((d) => {
+    // Forgotten when it failed, so a later call may try again.
+    if (!d) dragLoading = null;
+    return d;
+  });
+  return dragLoading;
+}
+
 // GSAP now, if it has already arrived; asked for otherwise, for next time.
 export function gsapNow() {
   const w = home();

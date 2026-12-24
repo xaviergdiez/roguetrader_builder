@@ -7713,7 +7713,7 @@ export default function BattleMap({
               </select>
             </label>
             <label className="rt-bm-num"
-              title={genStyle === 'caverns' ? 'Caves loop by nature: no corridors are cut through the rock.'
+              title={genStyle === 'caverns' ? 'Caverns are left as they grow: no corridors are cut through the rock. Xander this deck can still add ways round.'
                 : LOOP_LEVELS.find((l) => l.id === genLoops).note}>
               <span>Loops</span>
               <select value={genStyle === 'caverns' ? 'none' : genLoops} aria-label="Loops"

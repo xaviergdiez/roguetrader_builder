@@ -278,7 +278,8 @@ export function generateDeck({ cols, rows, style, seed, loops = 'none' } = {}) {
   const s = seed == null || seed === '' ? newSeed() : seed;
   if (st.id === 'caverns') {
     const cave = generateCaverns({ cols: w, rows: h, seed: s });
-    // Caves loop by nature (caverns.js); no corridors are cut through rock.
+    // Caverns are left as they grow: no corridors cut through rock here.
+    // Xander this deck still joins them, on the GM's say.
     return { floor: cave.floor, doors: cave.doors, rooms: cave.rooms, seed: s, style: st.id, cols: w, rows: h, loops: 0 };
   }
   const rng = makeRng(s);

@@ -49,16 +49,35 @@ const askToKeep = () => {
   try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {}); } catch { /* not offered */ }
 };
 
-export function putLocalFile(id, blob, { name = '' } = {}) {
+/* `meta` is anything small the caller wants back with the file: a saved
+   portrait keeps the look it was made from (see src/portraits.js). */
+export function putLocalFile(id, blob, { name = '', meta = null } = {}) {
   askToKeep();
   return run('readwrite', (s) => s.put({
     blob, name: String(name || (blob && blob.name) || '').slice(0, 200),
-    type: (blob && blob.type) || '', size: (blob && blob.size) || 0, savedAt: Date.now()
+    type: (blob && blob.type) || '', size: (blob && blob.size) || 0, savedAt: Date.now(),
+    ...(meta ? { meta } : {})
   }, id));
 }
 
-// { blob, name, type, size, savedAt }, or null when this browser has no file
-// under that id.
+// { blob, name, type, size, savedAt, meta? }, or null when this browser has no
+// file under that id.
 export const getLocalFile = (id) => run('readonly', (s) => s.get(id)).then((v) => v || null);
 
 export const deleteLocalFile = (id) => run('readwrite', (s) => s.delete(id));
+
+/* Every file whose id starts with `prefix`, in id order, each as
+   { id, blob, name, type, size, savedAt, meta? }. A portrait's history is one
+   prefix (src/portraits.js); nothing else here is listed. */
+export function listLocalFiles(prefix) {
+  return openDb().then((db) => new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE, 'readonly');
+    const store = tx.objectStore(STORE);
+    const range = IDBKeyRange.bound(prefix, prefix + '\uffff');
+    const keys = store.getAllKeys(range);
+    const vals = store.getAll(range);
+    tx.oncomplete = () => resolve(keys.result.map((id, i) => ({ id, ...vals.result[i] })));
+    tx.onerror = () => reject(tx.error);
+    tx.onabort = () => reject(tx.error);
+  }));
+}

@@ -1,6 +1,11 @@
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { framingStyle, panFraming, DEFAULT_FRAMING } from './framing.js';
 import { shrinkToDataUrl } from './imageshrink.js';
+import { portraitLook, lookChanges } from '../lib/portraitlook.js';
+import {
+  savePortrait, keepCurrent, listPortraits, deletePortrait, downloadPortrait, blobToDataUrl,
+  dataUrlParts, portraitFileName, KEEP_PORTRAITS
+} from './portraits.js';
 import {
   readLocal as readLocalGrounds, writeLocal as writeLocalGrounds,
   cloudList as groundsList, cloudGet as groundGet, cloudPut as groundPut, cloudDelete as groundDelete,
@@ -2884,14 +2889,28 @@ const CSS = `
   box-shadow:inset 0 0 26px rgba(0,0,0,.8),0 0 0 1px rgba(0,0,0,.6);}
 .rt-port-img img{position:absolute;inset:0;width:100%;height:100%;display:block;}
 
-.rt-port-actions{display:flex;gap:6px;justify-content:center;margin-top:8px;}
-.rt-picon{flex:1;height:34px;display:grid;place-items:center;cursor:pointer;
+.rt-port-actions{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin-top:8px;}
+.rt-picon{height:34px;display:grid;place-items:center;cursor:pointer;
   border:1px solid var(--brass-dim);color:var(--gold-lit);background:rgba(6,12,8,.6);
   transition:border-color .14s,color .14s;}
 .rt-picon svg{width:17px;height:17px;}
 .rt-picon:hover:not(:disabled){border-color:var(--brass-lit);color:var(--bone);}
 .rt-picon:disabled{opacity:.3;cursor:default;}
 @media (pointer:coarse){.rt-picon{height:44px;}}
+.rt-picon.due{border-color:var(--gold);color:var(--gold-lit);box-shadow:0 0 0 1px rgba(224,185,85,.25);}
+.rt-port-due{margin-top:7px;font-size:11.5px;line-height:1.45;color:var(--dim);}
+.rt-port-due b{color:var(--gold-lit);font-weight:600;}
+.rt-framer.rt-phist{width:min(640px,94vw);}
+.rt-phist-list{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:10px;}
+.rt-phist-item{display:flex;gap:12px;align-items:flex-start;padding:8px;border:1px solid var(--brass-dim);background:rgba(6,12,8,.45);}
+.rt-phist-item.on{border-color:var(--gold);}
+.rt-phist-item img{width:96px;aspect-ratio:3 / 4;object-fit:cover;flex:none;display:block;}
+.rt-phist-meta{flex:1;min-width:0;display:flex;flex-direction:column;gap:5px;}
+.rt-phist-when{font-size:13px;color:var(--text);}
+.rt-phist-when b{color:var(--gold-lit);font-weight:600;}
+.rt-phist-cap{font-size:12.5px;color:var(--dim);line-height:1.45;}
+.rt-phist-btns{display:flex;flex-wrap:wrap;gap:6px;margin-top:2px;}
+.rt-phist-btns .rt-btn{padding:5px 10px;font-size:12px;}
 
 /* ---- portrait framer dialog ----
    A real <dialog> opened with showModal(): the top layer sits above every
@@ -6173,19 +6192,57 @@ function PsychicPanel({ psyRating, onPsyRating, willpower, onClose }) {
 const API_ABSENT = 'Portrait generation needs the serverless functions, which '
   + '`npm run dev` does not run. Use `vercel dev` or the deployed site.';
 
-function PortraitPlate({ name, profitFactor, avatar, setAvatar, identity }) {
+/* THE PORTRAIT KEEPS UP WITH THE CHARACTER. Generate paints one from the
+   origin path and the sheet as it stands (lib/prompt.js); Evolve sends the
+   portrait on the sheet back to be edited, so the face stays the face and only
+   what the campaign changed is changed (the arm replaced, the armour bought,
+   the wounds, the taint, the years). Each portrait remembers the look it was
+   made from, which is how the plate can say what has changed since.
+
+   Every portrait made is kept in this browser (src/portraits.js), so one that
+   evolved badly can be taken back from History, and any can be downloaded. */
+function PortraitPlate({ name, avatar, setAvatar, identity, look }) {
   const fileRef = useRef(null);
   const [framerOpen, setFramerOpen] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
   const [err, setErr] = useState('');
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState('');          // '' | 'new' | 'evolve'
+  const has = Boolean(avatar && avatar.src);
+  const changes = has ? lookChanges(avatar.look, look) : [];
 
-  const generate = async () => {
-    setErr(''); setBusy(true);
+  /* A new portrait on the sheet. The one it replaces is made sure of first
+     (it may be from before histories, or from another computer), so nothing
+     made is ever lost; the new one is kept as it goes up. */
+  const putUp = async (src, how, framing = DEFAULT_FRAMING) => {
+    let line = avatar && avatar.line;
     try {
+      const kept = await keepCurrent(avatar, name, newId);
+      if (kept) line = kept.line;
+    } catch { /* no IndexedDB here: the sheet still takes the portrait */ }
+    const next = { src, framing, line: line || newId(), at: Date.now(), look, how };
+    setAvatar(next);
+    savePortrait(next, name).catch(() => {});
+  };
+
+  const generate = async (mode) => {
+    setErr(''); setBusy(mode);
+    try {
+      let body = identity || {};
+      if (mode === 'evolve') {
+        // A portrait that is a file (the preset's) or a link (an imported
+        // sheet's) is read and shrunk like any other first; a link another
+        // site will not hand over cannot be.
+        let base = dataUrlParts(avatar && avatar.src);
+        if (!base) {
+          try { base = dataUrlParts(await shrinkToDataUrl(await (await fetch(avatar.src)).blob())); } catch { base = null; }
+        }
+        if (!base) throw new Error('This portrait cannot be evolved: the picture could not be read. Upload it, or generate a new one.');
+        body = { ...body, base, since: avatar.look || null };
+      }
       const res = await fetch('/api/generate-avatar', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(identity || {})
+        body: JSON.stringify(body)
       });
       // A plain `npm run dev` has no serverless runtime and answers with the
       // FILE as text/javascript and a 200, so the type is checked as well.
@@ -6200,11 +6257,14 @@ function PortraitPlate({ name, profitFactor, avatar, setAvatar, identity }) {
         throw new Error(why);
       }
       if (!type.startsWith('image/')) throw new Error(API_ABSENT);
-      setAvatar({ src: await shrinkToDataUrl(await res.blob()), framing: DEFAULT_FRAMING });
+      const src = await shrinkToDataUrl(await res.blob());
+      // An edit keeps the picture's composition, so it keeps its framing too.
+      await putUp(src, mode === 'evolve' ? 'evolved' : 'generated',
+        mode === 'evolve' && avatar.framing ? avatar.framing : DEFAULT_FRAMING);
     } catch (e) {
       setErr(e.message);
     } finally {
-      setBusy(false);
+      setBusy('');
     }
   };
 
@@ -6218,18 +6278,29 @@ function PortraitPlate({ name, profitFactor, avatar, setAvatar, identity }) {
       // Shrunk like a generated portrait rather than stored as-is: an 8MB
       // upload is ~10.6MB as a data URL, which overflows both the localStorage
       // quota and the roster service's per-character limit.
-      setAvatar({ src: await shrinkToDataUrl(file), framing: DEFAULT_FRAMING });
+      // An upload is taken to show the character as they are now.
+      await putUp(await shrinkToDataUrl(file), 'uploaded');
       setErr('');
     } catch {
       setErr('Could not read that image.');
     }
   };
 
+  const download = () => {
+    const mime = (dataUrlParts(avatar.src) || {}).mime;
+    downloadPortrait(avatar.src, portraitFileName(name, avatar.at || Date.now(), avatar.how, mime));
+  };
+
+  const Icon = ({ children }) => (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7"
+      strokeLinecap="round" strokeLinejoin="round">{children}</svg>
+  );
+
   return (
     <div className="rt-portrait-wrap">
       <div className="rt-portrait">
         <div className="rt-port-img">
-          {avatar && avatar.src
+          {has
             ? <img src={avatar.src} alt="" style={framingStyle(avatar.framing)}
                 onError={() => setAvatar(null)} />
             : <span aria-hidden="true">{(name || '').trim().charAt(0).toUpperCase() || '?'}</span>}
@@ -6237,32 +6308,45 @@ function PortraitPlate({ name, profitFactor, avatar, setAvatar, identity }) {
       </div>
 
       <div className="rt-port-actions">
-        <button className="rt-picon" title={avatar && avatar.src ? 'Replace image' : 'Upload image'}
-          aria-label={avatar && avatar.src ? 'Replace image' : 'Upload image'}
+        <button className="rt-picon" title={has ? 'Replace image' : 'Upload image'}
+          aria-label={has ? 'Replace image' : 'Upload image'}
           onClick={() => fileRef.current && fileRef.current.click()}>
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7"
-            strokeLinecap="round" strokeLinejoin="round">
-            <path d="M12 16V4" /><path d="m7 9 5-5 5 5" /><path d="M4 17v2a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-2" />
-          </svg>
+          <Icon><path d="M12 16V4" /><path d="m7 9 5-5 5 5" /><path d="M4 17v2a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-2" /></Icon>
         </button>
         <button className="rt-picon" title="Frame image" aria-label="Frame image"
-          disabled={!avatar || !avatar.src} onClick={() => setFramerOpen(true)}>
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7"
-            strokeLinecap="round" strokeLinejoin="round">
-            <path d="M7 2v14a1 1 0 0 0 1 1h14" /><path d="M2 7h14a1 1 0 0 1 1 1v14" />
-          </svg>
+          disabled={!has} onClick={() => setFramerOpen(true)}>
+          <Icon><path d="M7 2v14a1 1 0 0 0 1 1h14" /><path d="M2 7h14a1 1 0 0 1 1 1v14" /></Icon>
         </button>
-        <button className={'rt-picon' + (busy ? ' busy' : '')} onClick={generate} disabled={busy}
-          title={busy ? 'Generating…' : 'Generate a portrait from this character'}
+        <button className="rt-picon" title="Download this portrait" aria-label="Download portrait"
+          disabled={!has} onClick={download}>
+          <Icon><path d="M12 4v11" /><path d="m7 10 5 5 5-5" /><path d="M4 19h16" /></Icon>
+        </button>
+        <button className={'rt-picon' + (busy === 'new' ? ' busy' : '')} onClick={() => generate('new')} disabled={Boolean(busy)}
+          title={busy === 'new' ? 'Generating…' : 'Generate a new portrait from this character'}
           aria-label="Generate portrait">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7"
-            strokeLinecap="round" strokeLinejoin="round">
-            <path d="M12 3.5 13.7 9l5.5 1.7-5.5 1.7L12 18l-1.7-5.6L4.8 10.7 10.3 9Z" />
-            <path d="M18.5 3v3M20 4.5h-3" />
-          </svg>
+          <Icon><path d="M12 3.5 13.7 9l5.5 1.7-5.5 1.7L12 18l-1.7-5.6L4.8 10.7 10.3 9Z" /><path d="M18.5 3v3M20 4.5h-3" /></Icon>
+        </button>
+        <button className={'rt-picon' + (busy === 'evolve' ? ' busy' : '') + (changes.length ? ' due' : '')}
+          onClick={() => generate('evolve')} disabled={!has || Boolean(busy)}
+          title={busy === 'evolve' ? 'Evolving…'
+            : 'Evolve this portrait: the same face, brought up to the character as they are now'
+              + (changes.length ? ' (' + changes.map((c) => c.label).join(', ') + ')' : '')}
+          aria-label="Evolve portrait">
+          <Icon><path d="M4 12a8 8 0 0 1 13.7-5.6L20 8.7" /><path d="M20 4v4.7h-4.7" /><path d="M20 12a8 8 0 0 1-13.7 5.6L4 15.3" /><path d="M4 20v-4.7h4.7" /></Icon>
+        </button>
+        <button className="rt-picon" title="Portrait history: every portrait this character has had"
+          aria-label="Portrait history" onClick={() => setHistoryOpen(true)}>
+          <Icon><path d="M3 12a9 9 0 1 0 3-6.7L3 8" /><path d="M3 3v5h5" /><path d="M12 7v5l3 2" /></Icon>
         </button>
         <input ref={fileRef} type="file" accept="image/*" hidden onChange={onFile} />
       </div>
+      {changes.length > 0 && !busy && (
+        <div className="rt-port-due" title={changes.map((c) => c.label).join('\n')}>
+          <b>Changed since this portrait:</b>{' '}
+          {changes.slice(0, 4).map((c) => c.label).join(' · ')}
+          {changes.length > 4 && ` · and ${changes.length - 4} more`}
+        </div>
+      )}
       {err && <div className="rt-warn" style={{ marginTop: 8 }}>{err}</div>}
 
       {framerOpen && (
@@ -6273,7 +6357,111 @@ function PortraitPlate({ name, profitFactor, avatar, setAvatar, identity }) {
           onClose={() => setFramerOpen(false)}
         />
       )}
+      {historyOpen && (
+        <PortraitHistory name={name} avatar={avatar} setAvatar={setAvatar}
+          onClose={() => setHistoryOpen(false)} />
+      )}
     </div>
+  );
+}
+
+/* Every portrait this character has had, newest first: put any back on the
+   sheet, download it, or let it go. */
+function PortraitHistory({ name, avatar, setAvatar, onClose }) {
+  const dialogRef = useRef(null);
+  const [entries, setEntries] = useState(null);   // null while loading
+  const [err, setErr] = useState('');
+  const urlsRef = useRef([]);
+
+  useEffect(() => {
+    const el = dialogRef.current;
+    if (el && !el.open) el.showModal();
+  }, []);
+
+  const load = async (line) => {
+    urlsRef.current.forEach((u) => URL.revokeObjectURL(u));
+    urlsRef.current = [];
+    const list = await listPortraits(line);
+    setEntries(list.map((e) => {
+      const url = URL.createObjectURL(e.blob);
+      urlsRef.current.push(url);
+      return { ...e, url };
+    }));
+  };
+
+  // A portrait from before histories, or from another computer, is kept now,
+  // so the list always has the one on the sheet in it.
+  useEffect(() => {
+    let live = true;
+    (async () => {
+      try {
+        let line = avatar && avatar.line;
+        if (avatar && avatar.src) {
+          const kept = await keepCurrent(avatar, name, newId);
+          if (kept && (kept.line !== avatar.line || kept.at !== avatar.at)) setAvatar(kept);
+          line = kept.line;
+        }
+        if (live) await load(line);
+      } catch {
+        if (live) { setErr('This browser will not keep files for the app (a private window, perhaps), so there is no history here. Download the portrait to keep it.'); setEntries([]); }
+      }
+    })();
+    return () => { live = false; urlsRef.current.forEach((u) => URL.revokeObjectURL(u)); };
+  }, []);   // eslint-disable-line react-hooks/exhaustive-deps
+
+  const close = () => dialogRef.current && dialogRef.current.close();
+
+  const use = async (e) => {
+    setAvatar({ src: await blobToDataUrl(e.blob), framing: DEFAULT_FRAMING, line: avatar.line,
+      at: e.at, look: (e.meta && e.meta.look) || null, how: (e.meta && e.meta.how) || '' });
+  };
+  const drop = async (e) => {
+    if (!window.confirm('Delete this portrait from the history? Download it first if you might want it again.')) return;
+    await deletePortrait(avatar.line, e.at);
+    await load(avatar.line);
+  };
+
+  const current = avatar && avatar.at;
+  return (
+    <dialog ref={dialogRef} className="rt-framer rt-phist" onClose={onClose} aria-label="Portrait history">
+      <div className="rt-framer-in">
+        <div className="rt-framer-h">
+          <span className="rt-framer-t">Portrait history</span>
+          <button className="rt-close" onClick={close} aria-label="Close">&times;</button>
+        </div>
+        <p className="rt-vox-hint">
+          Every portrait this character has had, newest first. They are kept in this browser, not
+          in your account, and the {KEEP_PORTRAITS} most recent are kept: download the ones you want to keep for good.
+        </p>
+        {err && <div className="rt-warn">{err}</div>}
+        {entries === null && <p className="rt-vox-hint">Loading…</p>}
+        {entries && entries.length === 0 && !err && (
+          <p className="rt-vox-hint">No portraits yet. Every portrait made from now on is kept here.</p>
+        )}
+        {entries && entries.length > 0 && (
+          <ul className="rt-phist-list">
+            {entries.map((e) => (
+              <li key={e.id} className={'rt-phist-item' + (e.at === current ? ' on' : '')}>
+                <img src={e.url} alt="" />
+                <div className="rt-phist-meta">
+                  <div className="rt-phist-when">
+                    {new Date(e.at).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}
+                    {e.how && <span> · {e.how}</span>}
+                    {e.at === current && <b> · On the sheet</b>}
+                  </div>
+                  {e.caption && <div className="rt-phist-cap">{e.caption}</div>}
+                  <div className="rt-phist-btns">
+                    <button className="rt-btn" disabled={e.at === current} onClick={() => use(e)}>Use this one</button>
+                    <button className="rt-btn ghost" onClick={() => downloadPortrait(e.blob, portraitFileName(name, e.at, e.meta && e.meta.how, e.blob.type))}>Download</button>
+                    <button className="rt-btn ghost" disabled={e.at === current} onClick={() => drop(e)}>Delete</button>
+                  </div>
+                </div>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+    </dialog>
   );
 }
 
@@ -8002,8 +8190,17 @@ function DossierPaneBase({ name, gender, background, setBackground, build, total
     career: pickedName('career'),
     gear: allGear,
     concept: (allNotes.find((n) => /^(Concept|Role in crew):/.test(n)) || '')
-      .replace(/^[^:]+:\s*/, '')
+      .replace(/^[^:]+:\s*/, ''),
+    /* What the campaign has made of them, for the portrait (lib/portraitlook.js):
+       the endpoint reads augmetics and armour from the gear above, and the
+       rest from these numbers. */
+    sheet: {
+      wounds: ws ? { taken: ws.taken, max: ws.max } : null,
+      corruption, insanity, rank: charRank, psyRating, chars: totals || null
+    }
   };
+  // The same look the endpoint will paint, to compare with the portrait's own.
+  const look = portraitLook({ ...identity.sheet, gear: allGear });
   // Blank means "still following the origin path" — the moment the player
   // types anything, that text sticks even if the origin path changes later.
   const bio = background || buildLore(identity);
@@ -8011,12 +8208,13 @@ function DossierPaneBase({ name, gender, background, setBackground, build, total
   return (
     <div className="rt-dossier">
       <div className="rt-idcard">
-        <PortraitPlate name={name} profitFactor={profitFactor}
+        <PortraitPlate name={name}
           avatar={avatar} setAvatar={setAvatar}
           /* The whole origin path goes to the portrait generator, which turns
-             each choice into art direction — see lib/prompt.js. Imported sheets
-             keep Concept and Role in crew as notes; either gives it more. */
-          identity={identity} />
+             each choice into art direction — see lib/prompt.js — and the sheet
+             with it, so the portrait can keep up. Imported sheets keep Concept
+             and Role in crew as notes; either gives it more. */
+          identity={identity} look={look} />
         <div className="rt-idtext">
           <h2 className="rt-h2">{name || 'Unnamed adept'}</h2>
           <p className="rt-lead">

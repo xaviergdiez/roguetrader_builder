@@ -6,7 +6,7 @@
 //   (a cookie  sid=SIM1  is a signed-in GM session for account u1; sid=SIM2 a player, account u2)
 //
 // The peek: ?k=<key> reads one, ? lists keys, ?wipe=1 does what the old sign-in did to the
-// record, ?gemini=fail (or empty) makes the image service fail, ?video=fail (or empty) makes a clip fail, ?set=<key>&v=<raw> seeds a key, ?fail=<endpoint> makes its GET fail, ?log=1 (or =clear) the requests seen.
+// record, ?lastImage=1 what the last picture was asked with, ?gemini=fail (or empty) makes the image service fail, ?video=fail (or empty) makes a clip fail, ?set=<key>&v=<raw> seeds a key, ?fail=<endpoint> makes its GET fail, ?log=1 (or =clear) the requests seen.
 import http from 'node:http';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 
@@ -70,6 +70,7 @@ process.env.VIDEO_DAILY_LIMIT = '2';
 
 // Google's image endpoint, stood in for: a one-pixel PNG, or a failure when the peek says ?gemini=fail
 let geminiFails = false;
+let lastImage = null;
 const realFetch = globalThis.fetch;
 const PIXEL = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
 /* And the video service: a clip is started in the background, is still being
@@ -118,6 +119,11 @@ globalThis.fetch = async (url, opts) => {
     };
     return json({ candidates: [{ content: { parts: [{ text: 'looking…', thought: true }, { text: JSON.stringify(reading) }] } }] });
   }
+  // What the last picture was asked with: a prompt alone, or a picture to edit as well.
+  const parts = (asked.contents && asked.contents[0] && asked.contents[0].parts) || [];
+  const sent = parts.find((p) => p.inlineData);
+  lastImage = { parts: parts.length, image: sent ? sent.inlineData.mimeType + ':' + sent.inlineData.data.length : null,
+    text: (parts.find((p) => p.text) || {}).text || '' };
   return new Response(JSON.stringify({ candidates: [{ content: { parts: [{ inlineData: { mimeType: 'image/png', data: PIXEL } }] } }] }),
     { status: 200, headers: { 'content-type': 'application/json' } });
 };
@@ -182,6 +188,7 @@ const peek = http.createServer((req, res) => {
     return res.end('"wiped"');
   }
   if (q.has('set')) { store.set(q.get('set'), q.get('v')); return res.end('"set"'); }       // seed a key, e.g. a record from before a change
+  if (q.has('lastImage')) return res.end(JSON.stringify(lastImage));
   if (q.has('gemini')) { geminiFails = q.get('gemini') === 'fail'; return res.end(JSON.stringify(geminiFails)); }
   if (q.has('video')) { videoFails = q.get('video') === 'fail'; return res.end(JSON.stringify(videoFails)); }
   if (q.has('fail')) { failing = q.get('fail') || ''; return res.end(JSON.stringify(failing)); }

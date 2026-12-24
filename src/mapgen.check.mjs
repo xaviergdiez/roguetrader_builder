@@ -2,8 +2,10 @@
 import assert from 'node:assert/strict';
 import { DOOR_KINDS } from './battlemap.js';
 import {
-  generateDeck, DECK_STYLES, styleById, makeRng, hashSeed, newSeed
+  generateDeck, DECK_STYLES, styleById, makeRng, hashSeed, newSeed,
+  loopTarget, LOOP_LEVELS, routeLink, xanderDeck
 } from './mapgen.js';
+import { deckStructure } from './deckgraph.js';
 import { cellKey, parseKey, readMap, regionAt, MIN_GRID, MAX_GRID } from './battlemap.js';
 
 const SEEDS = ['ALPHA', 'BRAVO', '12345', 'x', 'KORONUS'];
@@ -35,10 +37,14 @@ const SEEDS = ['ALPHA', 'BRAVO', '12345', 'x', 'KORONUS'];
 
 /* --------------------------- the deck is a deck --------------------------- */
 
+// Every check below runs on decks with loops too: a corridor added for a
+// loop must keep every promise the chain keeps.
 const decks = [];
 for (const style of DECK_STYLES) {
   for (const seed of SEEDS) {
-    decks.push(generateDeck({ cols: 40, rows: 28, style: style.id, seed }));
+    for (const loops of ['none', 'some', 'many']) {
+      decks.push(generateDeck({ cols: 40, rows: 28, style: style.id, seed, loops }));
+    }
   }
 }
 
@@ -212,6 +218,113 @@ const flood = (floor, start) => {
     for (const k of Object.keys(d.floor)) {
       const p = parseKey(k);
       assert.ok(p.x < MIN_GRID && p.y < MIN_GRID, 'and kept it on the grid');
+    }
+  }
+}
+
+/* ---------------------------- loops on purpose ---------------------------- */
+
+{
+  // No loops is the deck the seed always made: the loops draw on a stream of
+  // their own, so a saved seed still makes its deck.
+  for (const style of DECK_STYLES) {
+    for (const seed of SEEDS) {
+      const plain = generateDeck({ cols: 40, rows: 28, style: style.id, seed });
+      const none = generateDeck({ cols: 40, rows: 28, style: style.id, seed, loops: 'none' });
+      assert.deepEqual(none.floor, plain.floor);
+      assert.deepEqual(none.doors, plain.doors);
+      assert.equal(plain.loops, 0);
+      // With loops, the same deck with corridors added: nothing moved, no door changed.
+      for (const loops of ['some', 'many']) {
+        const looped = generateDeck({ cols: 40, rows: 28, style: style.id, seed, loops });
+        for (const k of Object.keys(plain.floor)) assert.ok(looped.floor[k], `${style.id}/${seed}/${loops}: ${k} was lost`);
+        for (const [k, d] of Object.entries(plain.doors)) assert.deepEqual(looped.doors[k], d, `${style.id}/${seed}/${loops}: door ${k} changed`);
+        assert.deepEqual(looped, generateDeck({ cols: 40, rows: 28, style: style.id, seed, loops }), 'and reproducibly');
+      }
+    }
+  }
+
+  // The levels, and how many each asks for.
+  assert.deepEqual(LOOP_LEVELS.map((l) => l.id), ['none', 'some', 'many']);
+  assert.equal(loopTarget('decks', 'none', 9), 0);
+  assert.equal(loopTarget('decks', 'some', 9), 2);
+  assert.equal(loopTarget('decks', 'many', 9), 4);
+  assert.ok(loopTarget('decks', 'some', 27) > loopTarget('decks', 'some', 9), 'a bigger deck asks for more');
+  assert.equal(loopTarget('caverns', 'some', 9), 0, 'caves loop by nature');
+  assert.equal(loopTarget('decks', 3), 3);
+
+  // What it is for: a deck with a way round. On the ordinary decks, every
+  // seed tried gets at least one real loop, and Many never fewer than Some.
+  for (const style of ['decks', 'warren']) {
+    for (let i = 0; i < 30; i++) {
+      const seed = `L${i}`;
+      const some = deckStructure(generateDeck({ cols: 30, rows: 20, style, seed, loops: 'some' }));
+      const many = deckStructure(generateDeck({ cols: 30, rows: 20, style, seed, loops: 'many' }));
+      assert.ok(some.loops >= 1, `${style}/${seed}: no loop with Some`);
+      assert.ok(many.loops >= some.loops, `${style}/${seed}: Many has fewer loops than Some`);
+      assert.equal(some.cutOff, 0);
+    }
+  }
+  // And the dead end kept for the vault: a deck of five rooms or more keeps one.
+  for (let i = 0; i < 30; i++) {
+    const before = deckStructure(generateDeck({ cols: 40, rows: 28, style: 'decks', seed: `D${i}` }));
+    const after = deckStructure(generateDeck({ cols: 40, rows: 28, style: 'decks', seed: `D${i}`, loops: 'some' }));
+    if (before.deadEnds >= 1 && before.places >= 9) assert.ok(after.deadEnds >= 1, `D${i}: the last dead end was joined up`);
+  }
+}
+
+{
+  // The corridor itself: straight on at both mouths, touching nothing else.
+  const floor = {};
+  const box = (x0, y0, x1, y1) => { const set = new Set(); for (let x = x0; x <= x1; x++) for (let y = y0; y <= y1; y++) { floor[cellKey(x, y)] = true; set.add(cellKey(x, y)); } return set; };
+  const a = box(2, 2, 5, 5), b = box(10, 3, 13, 6);
+  const path = routeLink(floor, a, b, { cols: 20, rows: 12 });
+  assert.ok(path, 'two rooms with four squares between are joined');
+  assert.equal(path.length, 4, 'by the shortest straight run');
+  assert.ok(path.every((c) => c.y === path[0].y), 'straight');
+  assert.ok(path[0].x === 6 && path[3].x === 9, 'from wall to wall');
+  for (const c of path) assert.ok(!floor[cellKey(c.x, c.y)], 'over the void');
+  // A room in the way is gone round, not through or along.
+  const c = box(7, 1, 8, 8);
+  const round = routeLink(floor, a, b, { cols: 20, rows: 14 });
+  if (round) {
+    for (const q of round) {
+      assert.ok(!c.has(cellKey(q.x, q.y)), 'not through the room between');
+      const touch = [[1, 0], [-1, 0], [0, 1], [0, -1]].some(([dx, dy]) => c.has(cellKey(q.x + dx, q.y + dy)));
+      assert.ok(!touch, 'and not along its wall');
+    }
+  }
+  // Nowhere to go: null, not a corridor through a wall.
+  assert.equal(routeLink({ ...floor, ...Object.fromEntries([...box(6, 0, 9, 11)].map((k) => [k, true])) }, a, b, { cols: 20, rows: 12 }), null);
+}
+
+/* ---------------------------- xander this deck ---------------------------- */
+
+{
+  for (const seed of SEEDS) {
+    const deck = generateDeck({ cols: 40, rows: 28, style: 'decks', seed });
+    const map = readMap({ cols: deck.cols, rows: deck.rows, floor: deck.floor, doors: deck.doors, ground: { [Object.keys(deck.floor)[0]]: 'space_hulk' } });
+    const x = xanderDeck(map, { seed: 'X', links: 2, secret: true });
+    assert.ok(x.added.length >= 1, `${seed}: nothing could be joined`);
+    assert.ok(x.after.loops >= x.before.loops + 1, `${seed}: no new loop`);
+    // Nothing that was there moves.
+    for (const k of Object.keys(map.floor)) assert.ok(x.floor[k]);
+    for (const [k, d] of Object.entries(map.doors)) assert.deepEqual(x.doors[k], d);
+    // One way, at most, behind a secret door, and only one door of it.
+    const secrets = Object.entries(x.doors).filter(([, d]) => d.kind === 'secret');
+    assert.equal(secrets.length, 1, `${seed}: one secret door`);
+    assert.equal(secrets[0][1].found, false);
+    assert.ok(x.after.hiddenLoops >= 1, `${seed}: the hidden loop is counted as hidden`);
+    // The new doors are the deck's own kind.
+    const added = x.added.flatMap((a) => a.at).map((k) => x.doors[k]).filter((d) => d.kind !== 'secret');
+    for (const d of added) assert.ok(['bulkhead', 'hatch'].includes(d.kind));
+    // Same seed, same changes.
+    assert.deepEqual(xanderDeck(map, { seed: 'X', links: 2, secret: true }).floor, x.floor);
+    // Still a deck of compartments: one click never lifts half of it.
+    const after = readMap({ ...map, floor: x.floor, doors: x.doors });
+    for (const r of deck.rooms) {
+      const mid = { x: Math.floor((r.x0 + r.x1) / 2), y: Math.floor((r.y0 + r.y1) / 2) };
+      assert.ok(regionAt(after, mid).length / Object.keys(after.floor).length < 0.5);
     }
   }
 }

@@ -76,7 +76,8 @@ import { NOISE, noiseById, noisePing } from './awareness.js';
 import { GEAR, gearInfo } from './gear.js';
 import { shrinkToDataUrl, prepareTexture } from './imageshrink.js';
 import { centreCrop, cropRect, dragBy, zoomTo, scaleBounds } from './texturecrop.js';
-import { generateDeck, growDeck as buildAroundDeck, newSeed, DECK_STYLES, styleById } from './mapgen.js';
+import { generateDeck, growDeck as buildAroundDeck, newSeed, DECK_STYLES, styleById, LOOP_LEVELS, xanderDeck } from './mapgen.js';
+import { deckStructure, describeStructure } from './deckgraph.js';
 import {
   spriteRole, spriteTurn, SPRITE_SLOTS, cellRect, keyBlack, tokenDirFor
 } from './spritesheet.js';
@@ -1571,6 +1572,11 @@ export default function BattleMap({
   const [growHow, setGrowHow] = useState('grow');
   // Generate a deck builds around what is painted, rather than over it.
   const [buildAround, setBuildAround] = useState(true);
+  /* Ways round (mapgen.js addLoops): a deck generated as a chain has one way
+     between any two rooms. Some, by default: a fight that can be flanked. */
+  const [genLoops, setGenLoops] = useState('some');
+  // Xander this deck: put one of the new ways behind a secret door.
+  const [xanderSecret, setXanderSecret] = useState(true);
 
   /* Opening the panel offers double the current deck, which is the thing
      almost everyone wants and saves typing two numbers to get it. */
@@ -5724,7 +5730,7 @@ export default function BattleMap({
         + ' grid size and the calibration are kept. Undo brings this deck back.',
       yes: 'Generate it'
     })) return;
-    const out = generateDeck({ cols: m.cols, rows: m.rows, style: genStyle, seed });
+    const out = generateDeck({ cols: m.cols, rows: m.rows, style: genStyle, seed, loops: genLoops });
     setGenSeed(out.seed);
     // A quest, if one was asked for: what to reach and where, on the rooms
     // this layout just made. A deck too small to hide anything in gets none.
@@ -5762,7 +5768,10 @@ export default function BattleMap({
     ].filter(Boolean);
     const dressed = extra.length ? ` Dressed with ${extra.join(', ')}.` : '';
     const missed = genGate && !gate ? ' No door on the way to the far end could take a gate.' : '';
-    setDeckMsg((genQuest && !q
+    // The seed and the loops together are what make this deck again.
+    const remake = `Seed ${out.seed}, ${LOOP_LEVELS.find((l) => l.id === genLoops).name.toLowerCase()} loops`
+      + (out.loops ? ` (${out.loops} way${out.loops === 1 ? '' : 's'} round added).` : '.');
+    setDeckMsg(remake + ' ' + (genQuest && !q
       ? 'This layout came out with too few rooms for a quest. Try another seed or a bigger grid.'
       : q ? `${q.quest.title}: the starting room, ${Object.keys(q.markers).length} marker${Object.keys(q.markers).length === 1 ? '' : 's'}, `
         + `${Object.keys(q.contacts).length} contact${Object.keys(q.contacts).length === 1 ? '' : 's'} and ${q.triggers.length} trigger${q.triggers.length === 1 ? '' : 's'} are laid. The briefing is in the Quest card.`
@@ -5770,6 +5779,33 @@ export default function BattleMap({
     originRef.current = null; measureRef.current = null;
     setMeasureFrom(null); setMeasureTo(null); setOrigin(null); setAim(null);
   };
+
+  /* XANDER THIS DECK (mapgen.js xanderDeck): a few ways round added to the deck
+     on the map, however it was made, and nothing that is there moved. Two
+     joins, four with Many loops; one behind a secret door if asked. One
+     undoable step. */
+  const xanderIt = () => {
+    const seed = genSeed.trim() || newSeed();
+    const x = xanderDeck(m, { seed, links: genLoops === 'many' ? 4 : 2, secret: xanderSecret });
+    if (!x.added.length) {
+      setDeckMsg('Nothing here could be joined: no two places are near enough on the deck with a room between them by the way round.');
+      return;
+    }
+    setGenSeed(x.seed);
+    patch({ floor: x.floor, doors: x.doors, ground: x.ground });
+    const n = x.added.length;
+    const hid = x.added.some((a) => a.secret);
+    setDeckMsg(`Added ${n} way${n === 1 ? '' : 's'} round${hid ? ', one behind a secret door' : ''} (seed ${x.seed}):`
+      + ` ${x.before.loops} loop${x.before.loops === 1 ? '' : 's'} before, ${x.after.loops} now. Undo takes ${n === 1 ? 'it' : 'them'} back.`);
+  };
+  /* The deck in numbers, for the generator panel: places, loops, dead ends,
+     chokepoints, how far is far (deckgraph.js). Only worked out while the
+     panel is open. */
+  const structure = useMemo(
+    () => (deckOpen ? deckStructure(m) : null),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [deckOpen, m.floor, m.doors, m.walls, m.markers, m.start]
+  );
 
   /* Generates a floor with the same Gemini pipeline the portraits use. The
      GM describes the ground; the server wraps that in the clauses that make
@@ -7676,6 +7712,15 @@ export default function BattleMap({
                 ))}
               </select>
             </label>
+            <label className="rt-bm-num"
+              title={genStyle === 'caverns' ? 'Caves loop by nature: no corridors are cut through the rock.'
+                : LOOP_LEVELS.find((l) => l.id === genLoops).note}>
+              <span>Loops</span>
+              <select value={genStyle === 'caverns' ? 'none' : genLoops} aria-label="Loops"
+                disabled={genStyle === 'caverns'} onChange={(e) => setGenLoops(e.target.value)}>
+                {LOOP_LEVELS.map((l) => <option key={l.id} value={l.id}>{l.name}</option>)}
+              </select>
+            </label>
             <label className="rt-bm-num">
               <span>Seed</span>
               {/* Typed and kept, because this is what makes a generated deck
@@ -7697,6 +7742,21 @@ export default function BattleMap({
               Generate deck
             </button>
           </div>
+          {Object.keys(m.floor).length > 0 && (
+            <div className="rt-bm-bar">
+              <span className="rt-bm-hint" style={{ margin: 0 }} title="Fog regions, loops round them (hidden: only through a secret door or a crawlway), places with one way in, places the deck falls apart without, and how far the farthest is from the start.">
+                <b>This deck:</b> {describeStructure(structure)}
+              </span>
+              <button type="button" className="rt-btn ghost" onClick={xanderIt}
+                title="Add a few ways round to the deck as it is: places near on the deck and far by the way round are joined, dead ends first. Nothing that is there moves.">
+                Xander this deck
+              </button>
+              <label className="rt-bm-num" title="One of the new ways ends in a secret door: a wall to the table until it is found.">
+                <input type="checkbox" checked={xanderSecret} onChange={(e) => setXanderSecret(e.target.checked)} />
+                <span>one behind a secret door</span>
+              </label>
+            </div>
+          )}
           <div className="rt-bm-bar">
             <label className="rt-bm-num" title="Something to go in for: placed on the rooms the layout makes, with the starting room, markers, contacts and triggers to match.">
               <span>Quest</span>

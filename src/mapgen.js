@@ -25,8 +25,9 @@
 
    Pure, and seeded. See mapgen.check.mjs. */
 
-import { cellKey, parseKey, readMap, keepClean, MIN_GRID, MAX_GRID } from './battlemap.js';
+import { cellKey, parseKey, readMap, keepClean, wallBetween, MIN_GRID, MAX_GRID } from './battlemap.js';
 import { generateCaverns } from './caverns.js';
+import { deckGraph, deckStructure, roomLike } from './deckgraph.js';
 
 /* ------------------------------- the seed -------------------------------
 
@@ -270,14 +271,15 @@ function placeDoors(floor, rooms, rng, style) {
    Returns the layers to merge into a map, never a whole map: the caller owns
    the theme, the calibration and everything else on the deck it is replacing,
    and a generator that returned those too would quietly reset them. */
-export function generateDeck({ cols, rows, style, seed } = {}) {
+export function generateDeck({ cols, rows, style, seed, loops = 'none' } = {}) {
   const st = styleById(style);
   const w = clampGrid(cols, 30);
   const h = clampGrid(rows, 20);
   const s = seed == null || seed === '' ? newSeed() : seed;
   if (st.id === 'caverns') {
     const cave = generateCaverns({ cols: w, rows: h, seed: s });
-    return { floor: cave.floor, doors: cave.doors, rooms: cave.rooms, seed: s, style: st.id, cols: w, rows: h };
+    // Caves loop by nature (caverns.js); no corridors are cut through rock.
+    return { floor: cave.floor, doors: cave.doors, rooms: cave.rooms, seed: s, style: st.id, cols: w, rows: h, loops: 0 };
   }
   const rng = makeRng(s);
 
@@ -305,7 +307,290 @@ export function generateDeck({ cols, rows, style, seed } = {}) {
   }
 
   const doors = placeDoors(floor, rooms, rng, st);
-  return { floor, doors, rooms, seed: s, style: st.id, cols: w, rows: h };
+
+  /* LOOPS, on a stream of their own (see addLoops): everything above is drawn
+     exactly as it always was, so a seed with no loops is the deck it always
+     made, and the same seed with loops is that deck with corridors added. */
+  const want = loopTarget(st.id, loops, rooms.length);
+  const links = want
+    ? addLoops({ floor, doors, rooms, want, rng: makeRng(`${s}:loops`), style: st, cols: w, rows: h })
+    : [];
+  return { floor, doors, rooms, seed: s, style: st.id, cols: w, rows: h, loops: links.length };
+}
+
+/* ---------------------------- loops on purpose ----------------------------
+
+   THE CHAIN ABOVE IS A TREE. Every room is reachable and none twice: one way
+   between any two rooms, so on most seeds the deck is a corridor of
+   compartments with a party pushed down it, and every bulkhead is the only
+   way past. Justin Alexander's "Xandering the Dungeon" calls the fix the
+   basic building block of a deck worth exploring: join two branches, and the
+   party can go round instead of through.
+
+   So after the chain, rooms that are close on the deck but far apart by the
+   way round are joined by a corridor of their own. "Far" is four or more
+   places apart (room, corridor, room, corridor, room), never two rooms
+   already side by side: a second corridor between neighbours is two doors
+   into the same place, which Melan's diagrams call a false loop and the
+   players feel as no choice at all. And the last dead end is kept, because a
+   dead end is where the vault and the last stand belong.
+
+   THE CORRIDOR leaves and enters its rooms straight on and touches nothing
+   else on the way (routeLink), so it opens at exactly two squares, each a
+   door, and the fog still lifts one room at a time. */
+
+export const LOOP_LEVELS = [
+  { id: 'none', name: 'None', note: 'One way between any two rooms: the deck as a chain.' },
+  { id: 'some', name: 'Some', note: 'A few ways round, so a fight can be flanked and a room avoided.' },
+  { id: 'many', name: 'Many', note: 'Ways round everywhere: a deck to get lost in, and hunted through.' }
+];
+// Loops for a deck of about nine rooms; a bigger deck gets more, up to three times.
+const LOOPS_FOR = { decks: 2, warren: 3, hulk: 1, caverns: 0 };
+
+export function loopTarget(style, level, rooms = 9) {
+  if (typeof level === 'number') return Math.max(0, Math.floor(level));
+  if (level !== 'some' && level !== 'many') return 0;
+  const base = LOOPS_FOR[styleById(style).id] ?? 2;
+  const scale = Math.min(3, Math.max(1, rooms / 9));
+  return Math.round(base * scale * (level === 'many' ? 2 : 1));
+}
+
+const N4 = [[0, -1], [1, 0], [0, 1], [-1, 0]];
+const keyXY = (k) => { const i = k.indexOf(','); return [Number(k.slice(0, i)), Number(k.slice(i + 1))]; };
+
+/* A corridor from one place to another: the squares to make floor, the first
+   and last of them the mouths, where the doors go. Null if there is none to
+   be had within reach.
+
+   Each mouth is a square beside exactly one square of its own place and no
+   other floor, and the corridor runs straight out of it; every square
+   between touches no floor at all. So it opens onto its two places at one
+   square each and runs along nobody's wall. Found by Dijkstra over square
+   and heading, paying for each turn, so it keeps straight rather than
+   staircasing. `wall(x, y, dx, dy)` says a thin wall stands on that edge. */
+export function routeLink(floor, from, to, { cols, rows, margin = 1, turnCost = 3, maxCost = null, wall = null } = {}) {
+  const isFloor = (x, y) => Boolean(floor[x + ',' + y]);
+  const inside = (x, y) => x >= margin && y >= margin && x < cols - margin && y < rows - margin;
+  let bx0 = Infinity, by0 = Infinity, bx1 = -Infinity, by1 = -Infinity;
+  for (const k of [...from, ...to]) {
+    const [x, y] = keyXY(k);
+    bx0 = Math.min(bx0, x); by0 = Math.min(by0, y); bx1 = Math.max(bx1, x); by1 = Math.max(by1, y);
+  }
+  const PAD = 6;
+  const near = (x, y) => x >= bx0 - PAD && x <= bx1 + PAD && y >= by0 - PAD && y <= by1 + PAD;
+  const floorNbrs = (x, y) => {
+    let n = 0;
+    for (const [dx, dy] of N4) if (isFloor(x + dx, y + dy)) n++;
+    return n;
+  };
+  const free = (x, y) => inside(x, y) && near(x, y) && !isFloor(x, y) && floorNbrs(x, y) === 0;
+  // The mouths of a place: [x, y, d], d the heading out of the place.
+  const mouths = (set) => {
+    const out = [];
+    for (const k of set) {
+      const [x, y] = keyXY(k);
+      N4.forEach(([dx, dy], d) => {
+        const mx = x + dx, my = y + dy;
+        if (!inside(mx, my) || isFloor(mx, my) || floorNbrs(mx, my) !== 1) return;
+        if (wall && wall(x, y, dx, dy)) return;
+        out.push([mx, my, d]);
+      });
+    }
+    return out;
+  };
+  const starts = mouths(from);
+  const ends = new Map();
+  for (const [x, y, d] of mouths(to)) ends.set(`${x},${y},${(d + 2) % 4}`, true);
+  if (!starts.length || !ends.size) return null;
+  const gap = Math.max(0, Math.min(...[...to].map((k) => { const [x, y] = keyXY(k); return Math.abs(x - (bx0 + bx1) / 2) + Math.abs(y - (by0 + by1) / 2); })));
+  const limit = maxCost == null ? (bx1 - bx0) + (by1 - by0) + gap + 12 + 2 * turnCost : maxCost;
+
+  // A small binary heap of [cost, x, y, heading].
+  const heap = [];
+  const push = (e) => { heap.push(e); let i = heap.length - 1; while (i > 0) { const p = (i - 1) >> 1; if (heap[p][0] <= e[0]) break; heap[i] = heap[p]; i = p; } heap[i] = e; };
+  const pop = () => {
+    const top = heap[0], last = heap.pop();
+    if (heap.length) { let i = 0; for (;;) { let c = 2 * i + 1; if (c >= heap.length) break; if (c + 1 < heap.length && heap[c + 1][0] < heap[c][0]) c++; if (heap[c][0] >= last[0]) break; heap[i] = heap[c]; i = c; } heap[i] = last; }
+    return top;
+  };
+  const best = new Map();
+  const came = new Map();
+  for (const [x, y, d] of starts) {
+    const sk = `${x},${y},${d}`;
+    best.set(sk, 0);
+    came.set(sk, null);
+    push([0, x, y, d]);
+  }
+  while (heap.length) {
+    const [c, x, y, h] = pop();
+    const sk = `${x},${y},${h}`;
+    if (c > (best.get(sk) ?? Infinity) || c > limit) continue;
+    for (let nh = 0; nh < 4; nh++) {
+      if (nh === (h + 2) % 4) continue;
+      const nx = x + N4[nh][0], ny = y + N4[nh][1];
+      const nc = c + 1 + (nh === h ? 0 : turnCost);
+      const nk = `${nx},${ny},${nh}`;
+      // Arriving straight on at a mouth of the far place: done.
+      if (ends.has(nk) && (best.get(sk) === 0 ? nh === h : true)) {
+        const path = [{ x: nx, y: ny }];
+        let at = sk;
+        while (at) { const [px, py] = at.split(',').map(Number); path.push({ x: px, y: py }); at = came.get(at); }
+        return path.reverse();
+      }
+      if (!free(nx, ny) || nc >= (best.get(nk) ?? Infinity)) continue;
+      best.set(nk, nc);
+      came.set(nk, sk);
+      push([nc, nx, ny, nh]);
+    }
+  }
+  return null;
+}
+
+// Void squares between two boxes, across and down.
+const gapBetween = (a, b) =>
+  Math.max(0, Math.max(a.x0 - b.x1, b.x0 - a.x1) - 1) + Math.max(0, Math.max(a.y0 - b.y1, b.y0 - a.y1) - 1);
+
+/* Rooms passed on the way from one place to another, fewest first: 0-1 BFS,
+   a room in between costing one and a corridor nothing. Joining two places
+   with a room between them is a real loop: one way through the room, one
+   round it. With only corridor between them it is two doors into the same
+   place, which is no choice at all. */
+function roomsBetween(adj, isRoom, from) {
+  const d = new Array(adj.length).fill(Infinity);
+  d[from] = 0;
+  const dq = [from];
+  while (dq.length) {
+    const u = dq.shift();
+    for (const v of adj[u]) {
+      const w = d[u] + (v !== from && isRoom[v] ? 1 : 0);
+      if (w < d[v]) { d[v] = w; if (w === d[u]) dq.unshift(v); else dq.push(v); }
+    }
+  }
+  return d;
+}
+
+/* THE JOINER, for a new deck and an old one alike. Picks pairs of places near
+   on the deck with a room between them by the way round, routes a corridor
+   between them (routeLink) and puts a door at each mouth. Mutates `floor`,
+   `doors` and `ground`; returns what it added. */
+function joinPlaces({ floor, doors, ground = null, walls = null, cols, rows, margin, want, // margin: a number, or several to try in turn
+  rng, doorFor, keepDeadEnd = true, secret = false, maxGap = 14 }) {
+  const map = { floor, doors, cols, rows, ...(walls ? { walls } : {}) };
+  const g = deckGraph(map);
+  const n = g.places.length;
+  const adj = g.places.map(() => new Set());
+  for (const w of g.ways) { adj[w.a].add(w.b); adj[w.b].add(w.a); }
+  const isRoom = g.places.map(roomLike);
+  const box = g.places.map((p) => {
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (const k of p.cells) { const [x, y] = keyXY(k); x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y); }
+    return { x0, y0, x1, y1 };
+  });
+  const sets = g.places.map((p) => new Set(p.cells));
+  const pairs = [];
+  for (let i = 0; i < n; i++) {
+    for (let j = i + 1; j < n; j++) {
+      if (!isRoom[i] && !isRoom[j]) continue;                // at least one end is a room
+      const gap = gapBetween(box[i], box[j]);
+      if (gap < 1 || gap > maxGap) continue;
+      pairs.push({ i, j, gap, roll: rng() });
+    }
+  }
+  const roomCount = isRoom.filter(Boolean).length;
+  const deadEnds = () => isRoom.reduce((c, r, i) => c + (r && adj[i].size === 1 ? 1 : 0), 0);
+  const wall = walls ? (x, y, dx, dy) => wallBetween(map, x, y, dx, dy) : null;
+  const added = [];
+  let tries = 0;
+  while (added.length < want && tries++ < want * 8 + 8) {
+    let pick = null;
+    const between = new Map();
+    for (const p of pairs) {
+      if (p.used) continue;
+      if (!between.has(p.i)) between.set(p.i, roomsBetween(adj, isRoom, p.i));
+      // the rooms strictly between: not the far end itself
+      const rb = between.get(p.i)[p.j] - (isRoom[p.j] ? 1 : 0);
+      if (rb < 1) continue;
+      const ends = (isRoom[p.i] && adj[p.i].size === 1 ? 1 : 0) + (isRoom[p.j] && adj[p.j].size === 1 ? 1 : 0);
+      // keep the last dead end, on a deck big enough to spare the rest
+      if (keepDeadEnd && ends && roomCount >= 5 && deadEnds() - ends < 1) continue;
+      const score = (rb === Infinity ? 3 : Math.min(rb, 4)) / (p.gap + 3)
+        + ends * 0.35 + (isRoom[p.i] && isRoom[p.j] ? 0.3 : 0) + p.roll * 0.25;
+      if (!pick || score > pick.score) pick = { score, p };
+    }
+    if (!pick) break;
+    const { i, j } = pick.p;
+    pick.p.used = true;
+    // A margin of several tries: a square off the edge of the grid where one
+    // fits, the edge itself only when nothing else does.
+    let path = null;
+    for (const mg of [].concat(margin)) {
+      path = routeLink(floor, sets[i], sets[j], { cols, rows, margin: mg, wall });
+      if (path) break;
+    }
+    if (!path) continue;
+    // The ground of the place the corridor leaves from.
+    let gid = null;
+    if (ground) {
+      const f = path[0];
+      for (const [dx, dy] of N4) { const k = cellKey(f.x + dx, f.y + dy); if (floor[k]) { gid = ground[k] || null; break; } }
+    }
+    for (const c of path) { const k = cellKey(c.x, c.y); floor[k] = true; if (gid) ground[k] = gid; }
+    const hide = secret && !added.some((a) => a.secret);
+    const mouths = [path[0], path[path.length - 1]];
+    mouths.forEach((c, e) => {
+      // A hidden way is hidden at its far end: found from the place it leads into.
+      doors[cellKey(c.x, c.y)] = hide && e === 1 ? { kind: 'secret', state: 'closed', found: false } : doorFor(rng);
+    });
+    const c = adj.length;
+    adj.push(new Set([i, j]));
+    isRoom.push(false);
+    adj[i].add(c);
+    adj[j].add(c);
+    added.push({ from: i, to: j, squares: path.length, secret: hide, at: mouths.map((q) => cellKey(q.x, q.y)) });
+  }
+  return added;
+}
+
+function addLoops({ floor, doors, want, rng, style, cols, rows }) {
+  return joinPlaces({
+    floor, doors, cols, rows, margin: 1, want, rng, maxGap: style.minLeaf + 4,
+    doorFor: (r) => { const kind = pick_(r, style.doorKinds); return { kind, state: kind === 'passage' ? 'open' : 'closed' }; }
+  });
+}
+const pick_ = (rng, list) => list[Math.floor(rng() * list.length)];
+
+/* ----------------------------- xander this deck ----------------------------
+
+   The same joins for a deck that is already on the map, however it was made:
+   generated, drawn from a sketch, painted by hand. After Alexander's
+   reworking of the Keep on the Shadowfell, a few small changes rather than a
+   new deck: join places that are near on the deck and far apart by the way
+   round, dead ends first (two dead ends joined are a loop where there were
+   two cul-de-sacs), and if asked, put one of the new ways behind a secret
+   door, so the loop is there for the party that looks.
+
+   Everything on the deck stays where it is. New corridor squares take the
+   ground of the place their first door opens from, and the doors are the
+   deck's own commonest kind. Returns the layers to merge, and what was
+   added; nothing added when nothing could be joined. */
+export function xanderDeck(map, { seed, links = 2, secret = false } = {}) {
+  const src = readMap(map);
+  const s = seed == null || seed === '' ? newSeed() : seed;
+  const floor = { ...src.floor };
+  const doors = { ...src.doors };
+  const ground = { ...src.ground };
+  const before = deckStructure(src);
+  // The deck's own door, for the new ones: its commonest ordinary kind.
+  const counts = {};
+  for (const d of Object.values(src.doors)) if (['bulkhead', 'hatch', 'passage'].includes(d.kind)) counts[d.kind] = (counts[d.kind] || 0) + 1;
+  const kind = Object.keys(counts).sort((a, b) => counts[b] - counts[a])[0] || 'bulkhead';
+  const added = joinPlaces({
+    floor, doors, ground, walls: src.walls, cols: src.cols, rows: src.rows, margin: [1, 0],
+    want: Math.max(1, Math.min(6, links)), rng: makeRng(`${s}:xander`), secret, keepDeadEnd: false,
+    doorFor: () => ({ kind, state: kind === 'passage' ? 'open' : 'closed' })
+  });
+  const after = deckStructure({ ...src, floor, doors, ground });
+  return { floor, doors, ground, seed: s, added, before, after };
 }
 
 /* ----------------------------- building around ----------------------------

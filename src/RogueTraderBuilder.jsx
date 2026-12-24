@@ -4261,7 +4261,7 @@ export default function RogueTraderBuilder({ me, cloud }) {
        left them; the deck reached is the one kept from last time, or laid out
        fresh for play. The last four decks are kept, which is a ship's worth
        for a night and keeps the shared table state small. */
-    travel: async (id) => {
+    travel: async (id, { via } = {}) => {
       const full = await fetchDeck(id);
       if (!full) return false;
       setCombat((c) => {
@@ -4274,7 +4274,8 @@ export default function RogueTraderBuilder({ me, cloud }) {
         const keys = Object.keys(kept);
         while (keys.length > 4) delete kept[keys.shift()];
         const base = stored ? readBattleMap(stored) : publishMap(full);
-        const map = arriveFrom({ ...base, deck: id }, leaving.deck);
+        // Down a drop shaft, the party lands at its foot, not at stairs back.
+        const map = arriveFrom({ ...base, deck: id }, leaving.deck, { via });
         return { ...c, ground: { ...g, npcs: g.npcs || [], map, decksInPlay: kept } };
       });
       setMapView('live');

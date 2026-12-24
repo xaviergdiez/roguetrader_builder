@@ -824,6 +824,11 @@ export const MARKER_TYPES = [
   // A way to another deck: stairs, a lift, a ladder shaft. `to` names the
   // deck it leads to. See stairsOut and arriveFrom.
   { id: 'stairs', name: 'Stairs / lift to another deck', colour: '#c9a227' },
+  // A one-way way down: a collapsed floor, a sinkhole, a cargo chute. Its
+  // TOP (`end: 'top'`) names the deck it drops to (`to`); its FOOT, on that
+  // deck, names the deck it falls from (`from`) and is where the party lands.
+  // Nobody climbs back up. See dropOut and arrivalOn.
+  { id: 'drop', name: 'Drop shaft (one way down)', colour: '#a1887f' },
   // Works a barred gate: `gate` names the gate's square. See pullLever.
   { id: 'lever', name: 'Lever (works a gate)', colour: '#b0bec5' }
 ];
@@ -1106,6 +1111,11 @@ export function readMap(m) {
       if (rec.type === 'stairs') {
         rec.to = typeof v.to === 'string' && /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(v.to) ? v.to : null;
         rec.dir = v.dir === 'up' ? 'up' : 'down';
+      }
+      if (rec.type === 'drop') {
+        const deckId = (x) => (typeof x === 'string' && /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(x) ? x : null);
+        rec.end = v.end === 'foot' ? 'foot' : 'top';
+        if (rec.end === 'top') rec.to = deckId(v.to); else rec.from = deckId(v.from);
       }
       if (rec.type === 'lamp') {
         const r = Number(v.radius);
@@ -1909,12 +1919,30 @@ export function stairsOut(map, pos) {
   return mk && mk.type === 'stairs' && mk.to ? mk.to : null;
 }
 
+/* The deck a square's drop shaft drops to, or null: only from its top. */
+export function dropOut(map, pos) {
+  const m = readMap(map);
+  if (!pos) return null;
+  const mk = m.markers[cellKey(pos.x, pos.y)];
+  return mk && mk.type === 'drop' && mk.end === 'top' && mk.to ? mk.to : null;
+}
+
 /* Where the party comes out on a deck reached from deck `fromId`: the foot
    of the stairs on it that lead back there; failing that, its starting room;
    failing that, the first stairs of any kind; failing that, nowhere (null),
-   and the deck is entered as Play from the library enters it. */
-export function arrivalOn(map, fromId) {
+   and the deck is entered as Play from the library enters it.
+
+   Down a drop shaft (`via: 'drop'`) there are no stairs back to land at: the
+   party comes down at the foot of the shaft from that deck, or any foot with
+   no deck named, and failing those, the starting room as before. */
+export function arrivalOn(map, fromId, { via = 'stairs' } = {}) {
   const m = readMap(map);
+  if (via === 'drop') {
+    const feet = Object.entries(m.markers).filter(([k, v]) => v.type === 'drop' && v.end === 'foot' && m.floor[k]);
+    const foot = feet.find(([, v]) => fromId && v.from === fromId) || feet.find(([, v]) => !v.from);
+    if (foot) return parseKey(foot[0]);
+    if (m.start && m.floor[cellKey(m.start.x, m.start.y)]) return { x: m.start.x, y: m.start.y };
+  }
   const stairs = Object.entries(m.markers).filter(([k, v]) => v.type === 'stairs' && m.floor[k]);
   const back = stairs.find(([, v]) => fromId && v.to === fromId);
   if (back) return parseKey(back[0]);
@@ -1926,9 +1954,9 @@ export function arrivalOn(map, fromId) {
    arrival square and, with fog on, seeing where they have come out (added to
    whatever this deck already had explored, so a deck they come back to is
    as they left it). */
-export function arriveFrom(map, fromId) {
+export function arriveFrom(map, fromId, opts) {
   const m = readMap(map);
-  const at = arrivalOn(m, fromId);
+  const at = arrivalOn(m, fromId, opts);
   if (!at) return m;
   const next = { ...m, viewpoint: at };
   if (m.fog) next.explored = revealArea(m, at);

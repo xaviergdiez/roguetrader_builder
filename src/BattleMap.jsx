@@ -20,7 +20,7 @@ import {
   setStartRoom, startPlay, playDoor, regionAt, coverAt,
   wearCover, detonateTank, turretAt, turretCells, setTurret, setDeckTurrets,
   spreadWarp, sealWarp, sanctified, placeVent, ventPartner, crawlThrough, ventField, VENT_REACH_SQUARES,
-  lightAt, lightingById, caughtBy, caughtText, lampLight, LAMP_COLOUR, stairsOut,
+  lightAt, lightingById, caughtBy, caughtText, lampLight, LAMP_COLOUR, stairsOut, dropOut,
   WALL_EAST, WALL_SOUTH, edgeNear, hasWall, setWall, clearWallsAround
 } from './battlemap.js';
 import {
@@ -78,6 +78,7 @@ import { shrinkToDataUrl, prepareTexture } from './imageshrink.js';
 import { centreCrop, cropRect, dragBy, zoomTo, scaleBounds } from './texturecrop.js';
 import { generateDeck, growDeck as buildAroundDeck, newSeed, DECK_STYLES, styleById, LOOP_LEVELS, xanderDeck } from './mapgen.js';
 import { deckStructure, describeStructure } from './deckgraph.js';
+import { placePaths, describePaths, PATH_LEVELS } from './deckpaths.js';
 import {
   spriteRole, spriteTurn, SPRITE_SLOTS, cellRect, keyBlack, tokenDirFor
 } from './spritesheet.js';
@@ -144,7 +145,7 @@ const PLAY_TOOLS = ['fog', 'start', 'contact', 'noise', 'light', 'trigger', 'are
 
 /* Markers that are part of the deck rather than laid on it mid-session: a
    click in play WORKS them (or leaves them be), it never lifts them. */
-const FIXTURES = new Set(['cogitator', 'turret', 'shrine', 'vent', 'lamp', 'stairs', 'lever']);
+const FIXTURES = new Set(['cogitator', 'turret', 'shrine', 'vent', 'lamp', 'stairs', 'drop', 'lever']);
 // The colours a lamp can be given from the menu.
 const LAMP_COLOURS = [['#ffd59a', 'Lamp-warm'], ['#f4f1e8', 'White'], ['#ff5a3c', 'Red (alarm)'], ['#7ee08a', 'Green'], ['#7fb8ff', 'Blue']];
 const FACINGS = ['North', 'North-east', 'East', 'South-east', 'South', 'South-west', 'West', 'North-west'];
@@ -636,6 +637,95 @@ function drawStairs(ctx, x0, y0, px, mk) {
   ctx.lineTo(cx + a * 0.4, cy - s * a);
   ctx.lineTo(cx + a * 0.4, cy - s * a * 0.2);
   ctx.lineTo(cx + a, cy - s * a * 0.2);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+  ctx.restore();
+}
+
+/* A drop shaft. Its TOP is a ragged hole torn in the deck plates, dark all
+   the way down, with an arrow pointing down (faint until it leads to a
+   deck). Its FOOT is the heap of what came down with the last ones through.
+   The ragged edge is fixed by the square, so it does not shimmer. */
+function drawDrop(ctx, x0, y0, px, mk, cx, cy) {
+  let seed = ((cx * 73856093) ^ (cy * 19349663)) >>> 0;
+  const rnd = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; };
+  const mx = x0 + px / 2, my = y0 + px / 2;
+  ctx.save();
+  if (mk.end === 'foot') {
+    // The heap's shadow, then the slabs, biggest first so the small ones sit on top.
+    const shade = ctx.createRadialGradient(mx, my, 0, mx, my, px * 0.46);
+    shade.addColorStop(0, 'rgba(0,0,0,0.55)');
+    shade.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = shade;
+    ctx.beginPath();
+    ctx.arc(mx, my, px * 0.46, 0, Math.PI * 2);
+    ctx.fill();
+    for (let i = 0; i < 12; i++) {
+      const a = rnd() * Math.PI * 2, r = px * (0.04 + rnd() * 0.26) * (i < 4 ? 0.5 : 1), sz = px * (i < 4 ? 0.16 : 0.08 + rnd() * 0.07);
+      const x = mx + Math.cos(a) * r, y = my + Math.sin(a) * r;
+      const g = 104 + Math.round(rnd() * 46);
+      ctx.fillStyle = `rgb(${g},${g - 3},${g - 8})`;
+      ctx.strokeStyle = 'rgba(0,0,0,0.6)';
+      ctx.lineWidth = Math.max(1, px * 0.02);
+      ctx.beginPath();
+      for (let j = 0; j < 5; j++) {
+        const b = (j / 5) * Math.PI * 2 + rnd() * 0.5, q = sz * (0.6 + rnd() * 0.5);
+        const fx = x + Math.cos(b) * q, fy = y + Math.sin(b) * q;
+        if (j) ctx.lineTo(fx, fy); else ctx.moveTo(fx, fy);
+      }
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    }
+    ctx.strokeStyle = 'rgba(161,136,127,0.8)';
+    ctx.setLineDash([px * 0.06, px * 0.05]);
+    ctx.lineWidth = Math.max(1, px * 0.03);
+    ctx.beginPath();
+    ctx.arc(mx, my, px * 0.42, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+    return;
+  }
+  const n = 11, R = px * 0.42;
+  ctx.beginPath();
+  for (let i = 0; i < n; i++) {
+    const a = (i / n) * Math.PI * 2, r = R * (0.72 + rnd() * 0.28);
+    const x = mx + Math.cos(a) * r, y = my + Math.sin(a) * r;
+    if (i) ctx.lineTo(x, y); else ctx.moveTo(x, y);
+  }
+  ctx.closePath();
+  const grad = ctx.createRadialGradient(mx, my, 0, mx, my, R);
+  grad.addColorStop(0, '#000');
+  grad.addColorStop(0.65, '#0b0a09');
+  grad.addColorStop(1, '#3a312b');
+  ctx.fillStyle = grad;
+  ctx.fill();
+  ctx.strokeStyle = '#a1887f';
+  ctx.lineWidth = Math.max(1.5, px * 0.045);
+  ctx.stroke();
+  // Torn plate edges, bent down into the hole.
+  ctx.strokeStyle = 'rgba(210,190,170,0.55)';
+  ctx.lineWidth = Math.max(1, px * 0.02);
+  for (let i = 0; i < 4; i++) {
+    const a = rnd() * Math.PI * 2;
+    ctx.beginPath();
+    ctx.moveTo(mx + Math.cos(a) * R * 0.95, my + Math.sin(a) * R * 0.95);
+    ctx.lineTo(mx + Math.cos(a + 0.15) * R * 0.6, my + Math.sin(a + 0.15) * R * 0.6);
+    ctx.stroke();
+  }
+  const a = px * 0.15;
+  ctx.fillStyle = mk.to ? '#d7b8a6' : 'rgba(215,184,166,0.35)';
+  ctx.strokeStyle = '#000';
+  ctx.lineWidth = Math.max(1, px * 0.025);
+  ctx.beginPath();
+  ctx.moveTo(mx, my + a);
+  ctx.lineTo(mx - a, my - a * 0.2);
+  ctx.lineTo(mx - a * 0.4, my - a * 0.2);
+  ctx.lineTo(mx - a * 0.4, my - a);
+  ctx.lineTo(mx + a * 0.4, my - a);
+  ctx.lineTo(mx + a * 0.4, my - a * 0.2);
+  ctx.lineTo(mx + a, my - a * 0.2);
   ctx.closePath();
   ctx.fill();
   ctx.stroke();
@@ -1577,6 +1667,9 @@ export default function BattleMap({
   const [genLoops, setGenLoops] = useState('some');
   // Xander this deck: put one of the new ways behind a secret door.
   const [xanderSecret, setXanderSecret] = useState(true);
+  /* Unusual paths (deckpaths.js): secret doors, crawlways, viewports,
+     rockfalls and a drop shaft, a share by style. A few, by default. */
+  const [genPaths, setGenPaths] = useState('few');
 
   /* Opening the panel offers double the current deck, which is the thing
      almost everyone wants and saves typing two numbers to get it. */
@@ -1936,6 +2029,47 @@ export default function BattleMap({
       })) return;
       const before = mapRef.current;
       const ok = await library.travel(deck.id);
+      if (ok) remember(before);
+      gestureRef.current = false;
+      originRef.current = null; measureRef.current = null;
+      setOrigin(null); setAim(null); setMeasureFrom(null); setMeasureTo(null);
+      return;
+    }
+    if (library) { await library.open(deck.id); return; }
+    await loadThisDeck(deck);
+  };
+  /* DOWN A DROP SHAFT (battlemap.js dropOut, arrivalOn's via 'drop'): as the
+     stairs, but one way. The party lands at the foot of the shaft on the deck
+     below, and nothing there leads back up the way they came. */
+  const takeDrop = async (pos) => {
+    const mk = m.markers[cellKey(pos.x, pos.y)];
+    if (mk && mk.end === 'foot') {
+      tell('Drop shaft', 'The shaft above is sheer and its lip far out of reach: nobody climbs back up it.');
+      return;
+    }
+    const to = dropOut(m, pos);
+    const list = decks.length ? decks : (library && library.decks) || [];
+    const deck = to && list.find((d) => d.id === to);
+    if (!deck) {
+      await confirmInMap({
+        title: to ? 'That deck is gone' : 'This shaft drops nowhere yet',
+        body: to ? 'The deck this shaft drops to is no longer in the library. Right-click it to choose another.'
+          : 'Right-click the shaft and choose the deck below. On that deck, lay a drop shaft and make it the foot: the party lands there.',
+        yes: 'OK'
+      });
+      return;
+    }
+    const name = deck.name || 'Untitled deck';
+    if (library && library.travel && tab === 'play') {
+      if (!await confirmInMap({
+        title: `Down the shaft to \u201c${name}\u201d?`,
+        body: 'That deck takes this one\u2019s place on the table, the party at the foot of the shaft. There is no'
+          + ' climbing back up: the way back is whatever stairs that deck has. This deck is kept as it stands.'
+          + ' Undo (Cmd/Ctrl+Z) brings it straight back.',
+        yes: 'Go down'
+      })) return;
+      const before = mapRef.current;
+      const ok = await library.travel(deck.id, { via: 'drop' });
       if (ok) remember(before);
       gestureRef.current = false;
       originRef.current = null; measureRef.current = null;
@@ -2879,6 +3013,8 @@ export default function BattleMap({
       // the switch.
       // Stairs are taken: the table goes to the deck they lead to.
       if (m.markers[k] && m.markers[k].type === 'stairs') { takeStairs(pos); return; }
+      // A drop shaft is jumped down; its foot only says there is no way back.
+      if (m.markers[k] && m.markers[k].type === 'drop') { takeDrop(pos); return; }
       // A lever is pulled: its gate goes up, or down again. Heard as a door.
       if (m.markers[k] && m.markers[k].type === 'lever') {
         const r = pullLever(m, pos);
@@ -4261,6 +4397,7 @@ export default function BattleMap({
         const mx = cx * px + px / 2, my = cy * px + px / 2;
         if (mk.type === 'lamp') { drawLampFixture(ctx, cx * px, cy * px, px, mk); return; }
         if (mk.type === 'stairs') { withContactShadow(ctx, px, z, () => drawStairs(ctx, cx * px, cy * px, px, mk)); return; }
+        if (mk.type === 'drop') { drawDrop(ctx, cx * px, cy * px, px, mk, cx, cy); return; }
         if (mk.type === 'cogitator') {
           withContactShadow(ctx, px, z, () => drawTerminal(ctx, cx * px, cy * px, px, mk.state, tokenAt('cover', 'machinery', null, cx, cy)));
           return;
@@ -5749,13 +5886,26 @@ export default function BattleMap({
       : [];
     const described = genRooms ? describeRooms(out, { seed: out.seed, max: 40 - questTriggers.length - traps.length }) : [];
     const markersAfter = { ...(q ? q.markers : {}), ...(gate ? gate.markers : {}) };
-    patch({
-      floor: out.floor,
+    /* UNUSUAL PATHS, after the quest and the gate so they never sit on their
+       squares, and measured from the start the deck is played from: nothing
+       reachable from there needs a secret door found or rubble dug. */
+    const startAt = q ? q.start : ends ? ends.start : null;
+    const paths = genPaths === 'none' ? null : placePaths({
+      cols: m.cols, rows: m.rows, floor: out.floor,
       doors: gate ? { ...out.doors, ...gate.doors } : out.doors,
+      markers: markersAfter, ground: m.ground, start: startAt
+    }, {
+      style: genStyle, level: genPaths, seed: out.seed,
+      taken: [...(q ? Object.keys(q.contacts) : []), ...questTriggers.flatMap((t) => t.cells), ...traps.flatMap((t) => t.cells || [])]
+    });
+    patch({
+      floor: paths ? paths.floor : out.floor,
+      doors: paths ? paths.doors : gate ? { ...out.doors, ...gate.doors } : out.doors,
+      ...(paths ? { ground: paths.ground } : {}),
       // Everything that was placed ON the old deck refers to squares that no
       // longer exist. Left behind, a crate sits in the void and a contact
       // pings from inside a wall, and a trap waits on squares that are wall.
-      cover: {}, props: [], hazards: {}, markers: markersAfter, contacts: {}, triggers: [...described, ...questTriggers, ...traps],
+      cover: {}, props: [], hazards: {}, markers: paths ? paths.markers : markersAfter, contacts: {}, triggers: [...described, ...questTriggers, ...traps],
       explored: {}, viewpoint: null, quest: null,
       ...(q ? { contacts: q.contacts, start: q.start, quest: q.quest } : ends ? { start: ends.start } : {}),
       ...(genStyle === 'caverns' ? { outline: 'organic' } : m.outline === 'organic' ? { outline: 'square' } : {})
@@ -5768,9 +5918,12 @@ export default function BattleMap({
     ].filter(Boolean);
     const dressed = extra.length ? ` Dressed with ${extra.join(', ')}.` : '';
     const missed = genGate && !gate ? ' No door on the way to the far end could take a gate.' : '';
-    // The seed and the loops together are what make this deck again.
+    // The seed, the loops and the paths together are what make this deck again.
+    const odd = paths ? describePaths(paths.placed) : '';
     const remake = `Seed ${out.seed}, ${LOOP_LEVELS.find((l) => l.id === genLoops).name.toLowerCase()} loops`
-      + (out.loops ? ` (${out.loops} way${out.loops === 1 ? '' : 's'} round added).` : '.');
+      + (out.loops ? ` (${out.loops} way${out.loops === 1 ? '' : 's'} round added)` : '')
+      + `, ${{ none: 'no', few: 'a few', many: 'many' }[genPaths]} unusual paths${odd ? `: ${odd}` : ''}.`
+      + (paths && paths.placed.some((x) => x.kind === 'drop') ? ' The drop shaft leads nowhere yet: right-click it to choose the deck below.' : '');
     setDeckMsg(remake + ' ' + (genQuest && !q
       ? 'This layout came out with too few rooms for a quest. Try another seed or a bigger grid.'
       : q ? `${q.quest.title}: the starting room, ${Object.keys(q.markers).length} marker${Object.keys(q.markers).length === 1 ? '' : 's'}, `
@@ -5797,6 +5950,23 @@ export default function BattleMap({
     const hid = x.added.some((a) => a.secret);
     setDeckMsg(`Added ${n} way${n === 1 ? '' : 's'} round${hid ? ', one behind a secret door' : ''} (seed ${x.seed}):`
       + ` ${x.before.loops} loop${x.before.loops === 1 ? '' : 's'} before, ${x.after.loops} now. Undo takes ${n === 1 ? 'it' : 'them'} back.`);
+  };
+  /* ADD UNUSUAL PATHS to the deck on the map, however it was made: the
+     Paths share for the Layout chosen (A few when Paths is None), off every
+     marker, contact and trigger already there. One undoable step. */
+  const pathsIt = () => {
+    const seed = genSeed.trim() || newSeed();
+    const level = genPaths === 'none' ? 'few' : genPaths;
+    const taken = [...Object.keys(m.contacts || {}), ...(m.triggers || []).flatMap((t) => t.cells || [])];
+    const p = placePaths(m, { style: genStyle, level, seed, taken });
+    if (!p.placed.length) {
+      setDeckMsg('Nothing could be added here without cutting a room off: a secret door or a rockfall needs a loop to sit on, a crawlway two rooms near on the deck and far apart on foot.');
+      return;
+    }
+    setGenSeed(p.seed);
+    patch({ floor: p.floor, doors: p.doors, markers: p.markers, ground: p.ground });
+    setDeckMsg(`Added ${describePaths(p.placed)} (seed ${p.seed}). Nothing reachable before needs one of them now. Undo takes them back.`
+      + (p.placed.some((x) => x.kind === 'drop') ? ' The drop shaft leads nowhere yet: right-click it to choose the deck below.' : ''));
   };
   /* The deck in numbers, for the generator panel: places, loops, dead ends,
      chokepoints, how far is far (deckgraph.js). Only worked out while the
@@ -6650,6 +6820,30 @@ export default function BattleMap({
         radio('st-up', 'Up', mkHere.dir === 'up', () => setStairs({ dir: 'up' }))
       ]);
       if (mkHere.to) add('h-stairs-go', 'Go', [radio('st-go', tab === 'play' ? 'Take the stairs' : 'Open that deck', false, () => takeStairs(hereCell))]);
+    }
+    if (mkHere && mkHere.type === 'drop') {
+      const setDrop = (ch) => patch({ markers: { ...m.markers, [hereKey]: { ...mkHere, ...ch } } });
+      const others = (decks.length ? decks : (library && library.decks) || [])
+        .filter((d) => d.id !== (library && library.currentDeckId) && d.id !== m.deck);
+      const foot = mkHere.end === 'foot';
+      add('h-drop-end', 'This is', [
+        radio('dr-top', 'The top of the shaft', !foot, () => setDrop({ end: 'top', from: null, label: 'Drop shaft' })),
+        radio('dr-foot', 'The foot, where they land', foot, () => setDrop({ end: 'foot', to: null, label: 'Foot of a drop shaft' }))
+      ]);
+      if (!foot) {
+        add('h-drop', 'It drops to', [
+          radio('dr-none', 'Nowhere yet', !mkHere.to, () => setDrop({ to: null })),
+          ...others.slice(0, 30).map((d) => radio('dr-' + d.id, d.name || 'Untitled deck', mkHere.to === d.id,
+            () => setDrop({ to: d.id, label: 'Drop to ' + (d.name || 'a deck') })))
+        ]);
+        if (mkHere.to) add('h-drop-go', 'Go', [radio('dr-go', tab === 'play' ? 'Go down the shaft' : 'Open that deck', false, () => takeDrop(hereCell))]);
+      } else {
+        add('h-drop-from', 'It comes down from', [
+          radio('df-any', 'Any deck', !mkHere.from, () => setDrop({ from: null })),
+          ...others.slice(0, 30).map((d) => radio('df-' + d.id, d.name || 'Untitled deck', mkHere.from === d.id,
+            () => setDrop({ from: d.id, label: 'Foot of the shaft from ' + (d.name || 'a deck') })))
+        ]);
+      }
     }
     if (mkHere && mkHere.type === 'lever') {
       // Which gate it works: every gate on the deck, by where it is.
@@ -7721,6 +7915,13 @@ export default function BattleMap({
                 {LOOP_LEVELS.map((l) => <option key={l.id} value={l.id}>{l.name}</option>)}
               </select>
             </label>
+            <label className="rt-bm-num" title={PATH_LEVELS.find((l) => l.id === genPaths).note
+              + ' Never the only way anywhere: a party that finds nothing still reaches every room.'}>
+              <span>Paths</span>
+              <select value={genPaths} aria-label="Unusual paths" onChange={(e) => setGenPaths(e.target.value)}>
+                {PATH_LEVELS.map((l) => <option key={l.id} value={l.id}>{l.name}</option>)}
+              </select>
+            </label>
             <label className="rt-bm-num">
               <span>Seed</span>
               {/* Typed and kept, because this is what makes a generated deck
@@ -7755,6 +7956,10 @@ export default function BattleMap({
                 <input type="checkbox" checked={xanderSecret} onChange={(e) => setXanderSecret(e.target.checked)} />
                 <span>one behind a secret door</span>
               </label>
+              <button type="button" className="rt-btn ghost" onClick={pathsIt}
+                title="Add secret doors, crawlways, viewports, rockfalls and a drop shaft to the deck as it is, by the Layout's share. None of them is ever the only way anywhere.">
+                Add unusual paths
+              </button>
             </div>
           )}
           <div className="rt-bm-bar">
@@ -8362,6 +8567,13 @@ export default function BattleMap({
               A way to another deck. Right-click it to choose the deck it leads to and whether it goes up or down,
               and lay a matching one on that deck leading back: the party comes out at it. In play a click takes
               them, and the deck left behind is kept as it stands for when they return.
+            </span>
+          )}
+          {markerType === 'drop' && (
+            <span className="rt-bm-hint">
+              A one-way way down: a collapsed floor, a sinkhole, a cargo chute. Right-click it to choose the deck it
+              drops to. On that deck lay another and make it the foot: the party lands there, and nothing leads back
+              up. In play a click on the top takes them down.
             </span>
           )}
           {markerType === 'lever' && (

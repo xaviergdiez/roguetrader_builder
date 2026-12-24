@@ -105,6 +105,9 @@ export function deckGraph(map) {
       vents.get(v.pair).push(k);
     } else if (v.type === 'stairs') {
       exits.push({ place: placeOf.get(k), at: k, to: v.to || null });
+    } else if (v.type === 'drop' && v.end !== 'foot') {
+      // A way off the deck that is never a way back on.
+      exits.push({ place: placeOf.get(k), at: k, to: v.to || null, oneWay: true });
     }
   }
   for (const ends of vents.values()) {

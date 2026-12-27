@@ -616,7 +616,22 @@ export const COVER_TYPES = [
      off the deck and sets everything in reach burning. */
   { id: 'tank', name: 'Promethium tanks', ap: 6, blocksSight: true, directional: false,
     volatile: true, blastM: 4,
-    note: 'Solid enough to hide behind, until it is hit hard enough. Right-click to set it off.' }
+    note: 'Solid enough to hide behind, until it is hit hard enough. Right-click to set it off.' },
+  /* THINGS THAT BURST. More cover that goes up, each leaving its own hazard
+     where its blast reaches (`burst`, a hazard id; fire when not said). The
+     same chain as the tanks: anything volatile in the blast goes too. */
+  { id: 'drums', name: 'Fuel drums', ap: 4, blocksSight: false, directional: false,
+    volatile: true, blastM: 3, burst: 'fire',
+    note: 'Low enough to shoot over. Holed, it burns where it stood and round it.' },
+  { id: 'canisters', name: 'Gas canisters', ap: 4, blocksSight: true, directional: false,
+    volatile: true, blastM: 4, burst: 'toxic',
+    note: 'Pressurised and stacked. Burst, they fill the space round them with gas.' },
+  { id: 'conduit', name: 'Power conduit', ap: 8, blocksSight: true, directional: false,
+    volatile: true, blastM: 2, burst: 'electrical',
+    note: 'A trunk of cable and capacitors. Broken, it arcs live current over everything near it.' },
+  { id: 'nest', name: 'Xenos nest', ap: 10, blocksSight: true, directional: false,
+    volatile: true, blastM: 2, burst: 'toxic',
+    note: 'Resin and egg sacs. Burst, it sprays acid that hangs in the air.' }
 ];
 export const coverById = (id) => COVER_TYPES.find((c) => c.id === id) || null;
 
@@ -1745,7 +1760,9 @@ export function detonateTank(map, pos) {
       const door = m.doors[ck];
       if (doorSeals(door)) continue;
       burnt.add(ck);
-      if (!FIRE_KEEPS.has(hazards[ck])) hazards[ck] = 'fire';
+      // What it leaves: fire from fuel, gas from a canister, current from a
+      // conduit. The void and the warp are kept, whatever burst into them.
+      if (!FIRE_KEEPS.has(hazards[ck])) hazards[ck] = tank.burst || 'fire';
       const next = coverAt(cover[ck]);
       if (next && next.volatile) queue.push(c);
     }

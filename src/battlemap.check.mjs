@@ -2860,6 +2860,25 @@ console.log('battlemap.check.mjs: thin walls passed');
   assert.equal(c.contacts.length, 4, 'everything under it, once');
   assert.equal(c.targets.length, 1);
   assert.equal(c.volatile.length, 1, 'the tank, not the crates');
+  // Things that burst leave their own hazard: gas from canisters, current
+  // from a conduit, and set off anything else volatile in reach.
+  {
+    const fl = {};
+    for (let x = 0; x < 12; x++) for (let y = 0; y < 3; y++) fl[cellKey(x, y)] = true;
+    const g = readMap({ cols: 12, rows: 3, floor: fl, cover: { '2,1': 'canisters', '4,1': 'drums', '10,1': 'conduit' } });
+    const b = detonateTank(g, { x: 2, y: 1 });
+    assert.equal(b.tanks, 2, 'the canisters, and the drums in their blast');
+    assert.equal(b.hazards['0,1'], 'toxic', 'gas where only the canisters reached');
+    assert.equal(b.hazards['7,1'], 'fire', 'fire where only the drums reached');
+    assert.ok(b.cover['10,1'], 'the conduit out of reach stands');
+    const z = detonateTank(g, { x: 10, y: 1 });
+    assert.equal(z.hazards['11,1'], 'electrical');
+    // Shot through to nothing, a nest bursts rather than going away.
+    const n = readMap({ cols: 12, rows: 3, floor: fl, cover: { '5,1': 'nest' } });
+    const w = wearCover(n, { x: 5, y: 1 }, 10);
+    assert.equal(w.blew, true);
+    assert.equal(w.hazards['5,1'], 'toxic');
+  }
   const gm = caughtText(c, { gm: true });
   assert.match(gm, /^catches Cultist ×2, one contact on the scope, unseen: Purestrain, a marked target, .+, which will go up$/);
   const table = caughtText(c, { gm: false });

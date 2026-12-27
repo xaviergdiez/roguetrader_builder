@@ -436,13 +436,23 @@ function drawTerminal(ctx, x0, y0, px, state, tok) {
    terminal is: simple shapes that say what the thing is from across a table. */
 
 /* Promethium tanks, from above: two drums in a hazard-striped cradle. The
-   stripes are the point — this is the cover that explodes. */
-function drawTank(ctx, x0, y0, px) {
+   stripes are the point — this is the cover that explodes. The other things
+   that burst share the cradle, in their own colours: fuel drums yellow, gas
+   canisters green, a power conduit blue, a xenos nest violet. */
+const BURST_LOOK = {
+  tank: ['rgb(236,120,60)', 'rgb(150,48,22)', 'rgb(70,20,10)', 'rgba(241,196,15,0.85)'],
+  drums: ['rgb(240,210,90)', 'rgb(170,130,20)', 'rgb(80,60,10)', 'rgba(241,196,15,0.85)'],
+  canisters: ['rgb(150,230,140)', 'rgb(60,150,70)', 'rgb(20,60,25)', 'rgba(95,224,106,0.8)'],
+  conduit: ['rgb(150,200,255)', 'rgb(50,110,200)', 'rgb(15,35,80)', 'rgba(185,140,255,0.8)'],
+  nest: ['rgb(210,150,230)', 'rgb(120,50,140)', 'rgb(50,15,60)', 'rgba(160,90,200,0.8)']
+};
+function drawTank(ctx, x0, y0, px, kind = 'tank') {
+  const [c0, c1, c2, stripe] = BURST_LOOK[kind] || BURST_LOOK.tank;
   ctx.save();
   ctx.fillStyle = 'rgba(28,24,18,0.92)';
   ctx.fillRect(x0 + px * 0.08, y0 + px * 0.08, px * 0.84, px * 0.84);
   ctx.beginPath(); ctx.rect(x0 + px * 0.08, y0 + px * 0.08, px * 0.84, px * 0.84); ctx.clip();
-  ctx.strokeStyle = 'rgba(241,196,15,0.85)';
+  ctx.strokeStyle = stripe;
   ctx.lineWidth = Math.max(2, px * 0.07);
   for (let o = -px; o < px * 2; o += px * 0.22) {
     ctx.beginPath(); ctx.moveTo(x0 + o, y0 + px); ctx.lineTo(x0 + o + px, y0); ctx.stroke();
@@ -451,9 +461,9 @@ function drawTank(ctx, x0, y0, px) {
   for (const [fx, fy] of [[0.34, 0.36], [0.64, 0.62]]) {
     const cx = x0 + px * fx, cy = y0 + px * fy, r = px * 0.24;
     const g = ctx.createRadialGradient(cx - r * 0.35, cy - r * 0.35, r * 0.1, cx, cy, r);
-    g.addColorStop(0, 'rgb(236,120,60)');
-    g.addColorStop(0.7, 'rgb(150,48,22)');
-    g.addColorStop(1, 'rgb(70,20,10)');
+    g.addColorStop(0, c0);
+    g.addColorStop(0.7, c1);
+    g.addColorStop(1, c2);
     ctx.fillStyle = g;
     ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2); ctx.fill();
     ctx.strokeStyle = 'rgba(20,10,5,0.9)'; ctx.lineWidth = 1.5; ctx.stroke();
@@ -4558,7 +4568,7 @@ export default function BattleMap({
         const x0 = cx * px, y0 = cy * px;
         // Shot-up cover says what it has left, whatever it is drawn as.
         const worn = () => { if (rec.wear) drawWear(ctx, x0, y0, px, cv.ap - rec.wear); };
-        if (cv.volatile) { withContactShadow(ctx, px, z, () => drawTank(ctx, x0, y0, px)); worn(); return; }
+        if (cv.volatile) { withContactShadow(ctx, px, z, () => drawTank(ctx, x0, y0, px, cv.id)); worn(); return; }
         /* The art says which cover this is and roughly how tall it stands,
            which is the distinction the grey boxes were drawing by hand. */
         const tok = tokenAt('cover', rec.id, null, cx, cy, rec.turn);
@@ -7064,9 +7074,10 @@ export default function BattleMap({
       const blowUp = (p) => {
         if (!p) return;
         patch({ cover: p.cover, hazards: p.hazards });
+        const left = { fire: 'burning', toxic: 'thick with gas', electrical: 'live with current' }[covType.burst || 'fire'] || 'caught';
         confirmInMap({
-          title: 'The tanks go up',
-          body: `${p.tanks === 1 ? 'The tank goes' : `${p.tanks} tanks go`} up. ${p.burnt.length} squares are burning.`,
+          title: `The ${covType.name.toLowerCase()} go${/s$/.test(covType.name) ? '' : 'es'} up`,
+          body: `${p.tanks === 1 ? 'It goes' : `${p.tanks} go`} up, the blast setting off anything else that bursts in reach. ${p.burnt.length} squares are ${left}.`,
           yes: 'Done', info: true
         });
       };
@@ -7080,7 +7091,7 @@ export default function BattleMap({
         });
       }
       if (cov.wear) a.push({ key: 'cov-fix', label: `Patch it up (back to ${covType.ap} AP)`, run: () => patch(wearCover(m, at, -cov.wear)) });
-      if (covType.volatile) a.push({ key: 'cov-boom', label: 'Set the tanks off', run: () => blowUp(detonateTank(m, at)) });
+      if (covType.volatile) a.push({ key: 'cov-boom', label: covType.id === 'tank' ? 'Set the tanks off' : `Set the ${covType.name.toLowerCase()} off`, run: () => blowUp(detonateTank(m, at)) });
     }
     /* A VENT UNDER THE POINTER: into it and out of the far end, if it has one. */
     const mkAt = at ? m.markers[cellKey(at.x, at.y)] : null;

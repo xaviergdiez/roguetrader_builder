@@ -71,7 +71,9 @@ ok(spriteRole('door', 'hatch', 'open') === 'hatch', 'a hatch is a hatch either w
 
 // Promethium tanks are drawn by hand, as the warp is: the sheets have no
 // tank, and a crate stack standing in for a bomb would be read as a crate.
-const DRAWN_COVER = new Set(['tank']);
+// So is everything else that bursts (fuel drums, canisters, conduits, nests).
+const DRAWN_COVER = new Set(COVER_TYPES.filter((c) => c.volatile).map((c) => c.id));
+ok(DRAWN_COVER.has('tank') && DRAWN_COVER.size >= 5, 'the tanks and the other things that burst');
 for (const c of COVER_TYPES) {
   const role = spriteRole('cover', c.id, null, { x: 0, y: 0 });
   if (DRAWN_COVER.has(c.id)) ok(role === null, `cover ${c.id} is drawn, not a token (got ${role})`);

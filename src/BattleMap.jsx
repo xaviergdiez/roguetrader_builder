@@ -18,7 +18,7 @@ import {
   OBSCURING, obscuringById, LIGHTING_PRESETS, blockedText, lineBlocked, LOS_MAX_SQUARES, keepClean,
   weaponOverlay, calibrationBar, deploymentRows,
   setStartRoom, startPlay, playDoor, regionAt, coverAt,
-  wearCover, detonateTank, turretAt, turretCells, setTurret, setDeckTurrets,
+  wearCover, detonateTank, turretAt, turretCells, setTurret, setDeckTurrets, cameraAt, cameraCells, setCamera,
   spreadWarp, sealWarp, sanctified, placeVent, ventPartner, crawlThrough, ventField, VENT_REACH_SQUARES,
   lightAt, lightingById, caughtBy, caughtText, lampLight, LAMP_COLOUR, stairsOut, dropOut, exitOut,
   WALL_EAST, WALL_SOUTH, edgeNear, hasWall, setWall, clearWallsAround
@@ -81,6 +81,7 @@ import { deckStructure, describeStructure } from './deckgraph.js';
 import { placePaths, describePaths, PATH_LEVELS } from './deckpaths.js';
 import { placeEntries, entriesOn, entryInUse, entryWayById, ENTRY_WAYS } from './deckentries.js';
 import { joinDecks, JOIN_SIDES } from './deckjoin.js';
+import { camerasSpotting } from './cameras.js';
 import { doorsOfRoom, controlDoors, workControl, setJammer, nearestHazard, turnValve, CONTROL_ACTS, WORKED_KINDS } from './controls.js';
 import {
   spriteRole, spriteTurn, SPRITE_SLOTS, cellRect, keyBlack, tokenDirFor
@@ -148,7 +149,7 @@ const PLAY_TOOLS = ['fog', 'start', 'contact', 'noise', 'light', 'trigger', 'are
 
 /* Markers that are part of the deck rather than laid on it mid-session: a
    click in play WORKS them (or leaves them be), it never lifts them. */
-const FIXTURES = new Set(['cogitator', 'turret', 'shrine', 'vent', 'teleport', 'lamp', 'stairs', 'drop', 'lever', 'entry', 'control', 'valve', 'exit']);
+const FIXTURES = new Set(['cogitator', 'turret', 'shrine', 'vent', 'teleport', 'lamp', 'stairs', 'drop', 'lever', 'entry', 'control', 'valve', 'exit', 'camera']);
 // The colours a lamp can be given from the menu.
 const LAMP_COLOURS = [['#ffd59a', 'Lamp-warm'], ['#f4f1e8', 'White'], ['#ff5a3c', 'Red (alarm)'], ['#7ee08a', 'Green'], ['#7fb8ff', 'Blue']];
 const FACINGS = ['North', 'North-east', 'East', 'South-east', 'South', 'South-west', 'West', 'North-west'];
@@ -790,6 +791,24 @@ function drawEntry(ctx, x0, y0, px, mk, inUse) {
     ctx.stroke();
     ctx.restore();
   }
+}
+
+/* A security camera: a body on a bracket pointing where it faces, its lens
+   blue while it watches, red once it has seen the party, dark when off. */
+function drawCamera(ctx, x0, y0, px, facing, state, tripped) {
+  const mx = x0 + px / 2, my = y0 + px / 2;
+  ctx.save();
+  ctx.translate(mx, my);
+  ctx.rotate((facing * 45) * Math.PI / 180);
+  ctx.fillStyle = '#37474f';
+  ctx.strokeStyle = '#90a4ae';
+  ctx.lineWidth = Math.max(1, px * 0.03);
+  ctx.fillRect(-px * 0.16, -px * 0.1, px * 0.32, px * 0.36);
+  ctx.strokeRect(-px * 0.16, -px * 0.1, px * 0.32, px * 0.36);
+  ctx.fillStyle = state !== 'active' ? '#263238' : tripped ? '#ff5252' : '#64b5f6';
+  ctx.beginPath(); ctx.arc(0, -px * 0.16, px * 0.1, 0, Math.PI * 2); ctx.fill();
+  ctx.stroke();
+  ctx.restore();
 }
 
 /* An exit point: a green plate with an arrow out and EXIT on it. */
@@ -2027,6 +2046,12 @@ export default function BattleMap({
         merged = s.map;
         told.push(...s.fired);
       }
+    }
+    // THE CAMERAS (cameras.js): the party placed where one can see them.
+    if (tabRef.current === 'play' && merged.viewpoint
+      && Object.values(merged.markers || {}).some((v) => v.type === 'camera' && v.state === 'active' && !v.tripped)) {
+      const c = camerasSpotting(m, merged);
+      if (c.fired.length) { merged = c.map; told.push(...c.fired); }
     }
     // HAZARDS THAT MEET (combineHazards): fire reaching a slick, a current
     // reaching water, worked out as soon as they touch, and told.
@@ -3273,6 +3298,9 @@ export default function BattleMap({
       // A turret is switched off and on, as a terminal is got into.
       const tur = turretAt(m, pos);
       if (tur) { patch(setTurret(m, pos, { state: tur.state === 'active' ? 'off' : 'active' })); return; }
+      // A camera is shot out, or switched back on.
+      const cam = cameraAt(m, pos);
+      if (cam) { patch(setCamera(m, pos, { state: cam.state === 'active' ? 'off' : 'active' })); return; }
       // A vent or a teleport pad with a far end is gone through: the party
       // comes out there.
       if (m.markers[k] && (m.markers[k].type === 'vent' || m.markers[k].type === 'teleport')) {
@@ -3308,6 +3336,8 @@ export default function BattleMap({
       else if (markerType === 'valve') markers[k] = { type: 'valve', label: 'Valve', ...(nearestHazard(m, pos) || { hazard: null, cells: [] }), on: true };
       else if (markerType === 'turret') {
         markers[k] = { type: 'turret', label: markerTypeById('turret').name, facing: turretFacing };
+      } else if (markerType === 'camera') {
+        markers[k] = { type: 'camera', label: markerTypeById('camera').name, facing: turretFacing };
       } else if (markerType === 'lever') {
         // A lever works the gate nearest it, until the GM picks another.
         markers[k] = { type: 'lever', label: markerTypeById('lever').name, gate: nearestGate(m, pos) };
@@ -3750,6 +3780,14 @@ export default function BattleMap({
     const out = [];
     for (const [k, v] of Object.entries(m.markers)) {
       if (v.type === 'turret' && v.state === 'active') out.push(...turretCells(m, parseKey(k)));
+    }
+    return out;
+  }, [m]);
+  // The cameras' arcs, for the GM's screen only: the table never sees them.
+  const cameraFans = useMemo(() => {
+    const out = [];
+    for (const [k, v] of Object.entries(m.markers)) {
+      if (v.type === 'camera' && v.state === 'active') out.push(...cameraCells(m, parseKey(k)));
     }
     return out;
   }, [m]);
@@ -4437,6 +4475,10 @@ export default function BattleMap({
         fill(turretFans, 'rgba(230,126,34,0.22)');
         outline(turretFans, 'rgba(255,140,40,0.85)');
       }
+      if (cameraFans.length && !(proj && tabNow !== 'build')) {
+        fill(cameraFans, 'rgba(100,181,246,0.14)');
+        outline(cameraFans, 'rgba(100,181,246,0.7)', [px * 0.12, px * 0.08]);
+      }
       for (const c of dragField) {
         if (c.x < c0 || c.x > c1 || c.y < r0 || c.y > r1) continue;
         drawDrag(ctx, c.x * px, c.y * px, px, c.dx, c.dy, c.d, VENT_REACH_SQUARES);
@@ -4660,6 +4702,7 @@ export default function BattleMap({
           return;
         }
         if (mk.type === 'turret') { withContactShadow(ctx, px, z, () => drawTurret(ctx, cx * px, cy * px, px, mk.facing, mk.state)); return; }
+        if (mk.type === 'camera') { drawCamera(ctx, cx * px, cy * px, px, mk.facing, mk.state, mk.tripped); return; }
         if (mk.type === 'shrine') { withContactShadow(ctx, px, z, () => drawShrine(ctx, cx * px, cy * px, px)); return; }
         if (mk.type === 'vent') { drawVent(ctx, cx * px, cy * px, px, tokenAt('marker', 'vent', null, cx, cy)); return; }
         if (mk.type === 'lever') {
@@ -6921,13 +6964,16 @@ export default function BattleMap({
         a.push({ key: 'term-plan', label: 'Download the deck plan', run: () => patch(downloadSchematics(m)) });
         a.push({ key: 'term-sweep', label: 'Auspex sweep from the terminal', run: () => patch({ contacts: auspexSweep(m, at, auspexM) }) });
         // The deck's defence grid, when it has one.
-        const guns = Object.values(m.markers).filter((v) => v.type === 'turret');
+        // Turrets and cameras both answer to it.
+        const guns = Object.values(m.markers).filter((v) => v.type === 'turret' || v.type === 'camera');
+        const what = guns.every((v) => v.type === 'camera') ? 'cameras'
+          : guns.some((v) => v.type === 'camera') ? 'turrets and cameras' : 'turrets';
         if (guns.length) {
           if (guns.some((v) => v.state === 'active')) {
-            a.push({ key: 'term-guns-off', label: 'Shut down the deck\u2019s turrets', run: () => patch(setDeckTurrets(m, 'off')) });
+            a.push({ key: 'term-guns-off', label: `Shut down the deck\u2019s ${what}`, run: () => patch(setDeckTurrets(m, 'off')) });
           }
           if (guns.some((v) => v.state === 'off')) {
-            a.push({ key: 'term-guns-on', label: 'Wake the deck\u2019s turrets', run: () => patch(setDeckTurrets(m, 'active')) });
+            a.push({ key: 'term-guns-on', label: `Wake the deck\u2019s ${what}`, run: () => patch(setDeckTurrets(m, 'active')) });
           }
         }
       }
@@ -6940,6 +6986,15 @@ export default function BattleMap({
       a.push({ key: 'tur-off', label: 'Turret switched off', checked: gun.state === 'off', run: () => patch(setTurret(m, at, { state: 'off' })) });
       a.push({ key: 'tur-left', label: `Turn it left (now facing ${FACINGS[gun.facing].toLowerCase()})`, run: () => patch(setTurret(m, at, { turn: -1 })) });
       a.push({ key: 'tur-right', label: 'Turn it right', run: () => patch(setTurret(m, at, { turn: 1 })) });
+    }
+    // A CAMERA UNDER THE POINTER: turned, switched, and re-armed once tripped.
+    const cam = at ? cameraAt(m, at) : null;
+    if (cam) {
+      a.push({ key: 'cam-on', label: 'Camera watching', checked: cam.state === 'active', run: () => patch(setCamera(m, at, { state: 'active' })) });
+      a.push({ key: 'cam-off', label: 'Camera off', checked: cam.state === 'off', run: () => patch(setCamera(m, at, { state: 'off' })) });
+      a.push({ key: 'cam-left', label: `Turn it left (now facing ${FACINGS[cam.facing].toLowerCase()})`, run: () => patch(setCamera(m, at, { turn: -1 })) });
+      a.push({ key: 'cam-right', label: 'Turn it right', run: () => patch(setCamera(m, at, { turn: 1 })) });
+      if (cam.tripped) a.push({ key: 'cam-rearm', label: 'Re-arm it (it has sounded the alarm)', run: () => patch(setCamera(m, at, { tripped: false })) });
     }
     /* COVER UNDER THE POINTER. A hit that gets through it costs it an Armour
        Point; a GM who wants it back patches it. Promethium goes up. */
@@ -8979,7 +9034,7 @@ export default function BattleMap({
           <select value={markerType} onChange={(e) => setMarkerType(e.target.value)}>
             {MARKER_TYPES.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
           </select>
-          {markerType === 'turret' && (
+          {(markerType === 'turret' || markerType === 'camera') && (
             <label className="rt-bm-num">
               <span>Faces</span>
               <select value={turretFacing} onChange={(e) => setTurretFacing(Number(e.target.value))}>
@@ -8999,6 +9054,13 @@ export default function BattleMap({
               A way to another deck. Right-click it to choose the deck it leads to and whether it goes up or down,
               and lay a matching one on that deck leading back: the party comes out at it. In play a click takes
               them, and the deck left behind is kept as it stands for when they return.
+            </span>
+          )}
+          {markerType === 'camera' && (
+            <span className="rt-bm-hint">
+              A security camera watching a 90{'\u00b0'} arc 12 squares out, drawn on your screen only. When the party
+              is placed where it can see them, the alarm goes off once: a loud noise from where they stand. A click in
+              play shoots it out; a terminal's defence grid switches every camera off. Right-click to turn or re-arm it.
             </span>
           )}
           {markerType === 'control' && (

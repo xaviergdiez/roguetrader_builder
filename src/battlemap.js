@@ -854,6 +854,9 @@ export const MARKER_TYPES = [
   // A valve: turns a hazard zone off and on (`hazard`, `cells`, `on`). See
   // controls.js.
   { id: 'valve', name: 'Valve (works a hazard)', colour: '#9ccc65' },
+  // A security camera: a facing and an arc, as a turret has, and no gun. The
+  // party in its arc sounds the alarm (`tripped`), once. See cameras.js.
+  { id: 'camera', name: 'Security camera', colour: '#64b5f6' },
   // Where the party leaves the deck: an escape pod, the boat that brought
   // them, the extraction point. `to` names a deck it leads to, or none: then
   // the party is simply off the deck. See exitOut.
@@ -1129,6 +1132,12 @@ export function readMap(m) {
       if (!parseKey(k) || !v || typeof v !== 'object') continue;
       const rec = { type: markerTypeById(v.type).id, label: String(v.label || '') };
       if (rec.type === 'cogitator') rec.state = TERMINAL_STATES.includes(v.state) ? v.state : 'locked';
+      if (rec.type === 'camera') {
+        rec.state = v.state === 'off' ? 'off' : 'active';
+        const cf = Math.round(Number(v.facing));
+        rec.facing = Number.isFinite(cf) ? ((cf % 8) + 8) % 8 : 0;
+        rec.tripped = v.tripped === true;
+      }
       if (rec.type === 'turret') {
         rec.state = v.state === 'off' ? 'off' : 'active';
         const f = Math.round(Number(v.facing));
@@ -1781,15 +1790,51 @@ export function setTurret(map, pos, { state, facing, turn } = {}) {
   return { markers: { ...m.markers, [cellKey(pos.x, pos.y)]: next } };
 }
 
-/* The whole defence grid at once, from a terminal the party has got into.
-   Null when the deck has no turrets to switch. */
+/* SECURITY CAMERAS. A camera watches as a turret does, a quarter of the
+   compass cut at what it cannot see through, but nearer: CAMERA_SQUARES. */
+export const CAMERA_SQUARES = 12;
+
+export function cameraAt(map, pos) {
+  const m = readMap(map);
+  if (!pos) return null;
+  const c = m.markers[cellKey(pos.x, pos.y)];
+  return c && c.type === 'camera' ? c : null;
+}
+
+export function cameraCells(map, pos) {
+  const m = readMap(map);
+  const c = cameraAt(m, pos);
+  if (!c || c.state !== 'active') return [];
+  const a = (c.facing * 45 - 90) * Math.PI / 180;
+  const towards = { x: pos.x + Math.cos(a) * 10, y: pos.y + Math.sin(a) * 10 };
+  const reachM = CAMERA_SQUARES * (m.metresPerSquare || 1);
+  return onDeck(m, coneCells(m, pos, towards, reachM, TURRET_ARC_DEG / 2))
+    .filter((q) => !(q.x === pos.x && q.y === pos.y) && !walkLine(m, pos, q));
+}
+
+// `patch` is any of state, facing, turn (eighths) or tripped.
+export function setCamera(map, pos, { state, facing, turn, tripped } = {}) {
+  const m = readMap(map);
+  const c = cameraAt(m, pos);
+  if (!c) return null;
+  const next = { ...c };
+  if (state === 'active' || state === 'off') next.state = state;
+  if (typeof tripped === 'boolean') next.tripped = tripped;
+  let f = facing != null ? Math.round(Number(facing)) : c.facing;
+  if (turn != null) f += Math.round(Number(turn)) || 0;
+  next.facing = Number.isFinite(f) ? ((f % 8) + 8) % 8 : c.facing;
+  return { markers: { ...m.markers, [cellKey(pos.x, pos.y)]: next } };
+}
+
+/* The whole defence grid at once, from a terminal the party has got into:
+   the turrets and the cameras both. Null when the deck has neither. */
 export function setDeckTurrets(map, state) {
   const m = readMap(map);
   if (state !== 'active' && state !== 'off') return null;
   const markers = { ...m.markers };
   let n = 0;
   for (const [k, v] of Object.entries(m.markers)) {
-    if (v.type !== 'turret') continue;
+    if (v.type !== 'turret' && v.type !== 'camera') continue;
     markers[k] = { ...v, state };
     n++;
   }

@@ -8516,7 +8516,7 @@ export default function BattleMap({
               <label className="rt-bm-num" title="Lay a saved deck beside this one or below it, as one deck: two sections of a ship, or two boards.">
                 <span>Join</span>
                 <select aria-label="Deck to join" value={joinId} onChange={(e) => setJoinId(e.target.value)}>
-                  <option value="">a saved deck\u2026</option>
+                  <option value="">{'a saved deck\u2026'}</option>
                   {(decks.length ? decks : library.decks).filter((d) => d.id !== (library && library.currentDeckId))
                     .slice(0, 60).map((d) => <option key={d.id} value={d.id}>{d.name || 'Untitled deck'}</option>)}
                 </select>
@@ -9160,9 +9160,9 @@ export default function BattleMap({
             {sel && selType && (
               <span className="rt-bm-bar">
                 <strong>{selType.name}</strong>
-                <button type="button" className="rt-btn ghost" onClick={() => changeProp(sel.id, (p) => ({ ...p, rot: p.rot - 15 }))} title="[ (Shift: a quarter turn)">\u21ba</button>
-                <button type="button" className="rt-btn ghost" onClick={() => changeProp(sel.id, (p) => ({ ...p, rot: p.rot + 15 }))} title="]">\u21bb</button>
-                <button type="button" className="rt-btn ghost" onClick={() => changeProp(sel.id, (p) => ({ ...p, scale: p.scale - 0.25 }))} title="-">\u2212</button>
+                <button type="button" className="rt-btn ghost" onClick={() => changeProp(sel.id, (p) => ({ ...p, rot: p.rot - 15 }))} title="[ (Shift: a quarter turn)">{'\u21ba'}</button>
+                <button type="button" className="rt-btn ghost" onClick={() => changeProp(sel.id, (p) => ({ ...p, rot: p.rot + 15 }))} title="]">{'\u21bb'}</button>
+                <button type="button" className="rt-btn ghost" onClick={() => changeProp(sel.id, (p) => ({ ...p, scale: p.scale - 0.25 }))} title="-">{'\u2212'}</button>
                 <button type="button" className="rt-btn ghost" onClick={() => changeProp(sel.id, (p) => ({ ...p, scale: p.scale + 0.25 }))} title="=">+</button>
                 <button type="button" className="rt-btn ghost" onClick={() => removeProp(sel.id)} title="Delete">Take away</button>
               </span>
@@ -9176,7 +9176,7 @@ export default function BattleMap({
             </button>
             <span className="rt-bm-hint">
               Click open deck to lay one; click a prop to take it in hand and drag it (Alt drags a copy). [ and ] turn it,
-              = and \u2212 size it, Delete takes it away. A prop gives its kind of cover on the squares it stands on: low cover
+              = and &minus; size it, Delete takes it away. A prop gives its kind of cover on the squares it stands on: low cover
               is crouched behind, tall props stop sight and light.
             </span>
             {propNote && <span className="rt-bm-hint" role="status">{propNote}</span>}

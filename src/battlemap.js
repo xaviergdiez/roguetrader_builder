@@ -854,6 +854,9 @@ export const MARKER_TYPES = [
   // A valve: turns a hazard zone off and on (`hazard`, `cells`, `on`). See
   // controls.js.
   { id: 'valve', name: 'Valve (works a hazard)', colour: '#9ccc65' },
+  // A numbered entry point (`n`, 1 to 6): where the enemy comes in when the
+  // GM rolls a d6 for it. See arrivals.js.
+  { id: 'arrival', name: 'Enemy entry point (numbered, d6)', colour: '#ef5350' },
   // A security camera: a facing and an arc, as a turret has, and no gun. The
   // party in its arc sounds the alarm (`tripped`), once. See cameras.js.
   { id: 'camera', name: 'Security camera', colour: '#64b5f6' },
@@ -1132,6 +1135,10 @@ export function readMap(m) {
       if (!parseKey(k) || !v || typeof v !== 'object') continue;
       const rec = { type: markerTypeById(v.type).id, label: String(v.label || '') };
       if (rec.type === 'cogitator') rec.state = TERMINAL_STATES.includes(v.state) ? v.state : 'locked';
+      if (rec.type === 'arrival') {
+        const an = Math.round(Number(v.n));
+        rec.n = an >= 1 && an <= 6 ? an : 1;
+      }
       if (rec.type === 'camera') {
         rec.state = v.state === 'off' ? 'off' : 'active';
         const cf = Math.round(Number(v.facing));

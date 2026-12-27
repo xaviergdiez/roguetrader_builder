@@ -82,6 +82,7 @@ import { placePaths, describePaths, PATH_LEVELS } from './deckpaths.js';
 import { placeEntries, entriesOn, entryInUse, entryWayById, ENTRY_WAYS } from './deckentries.js';
 import { joinDecks, JOIN_SIDES } from './deckjoin.js';
 import { camerasSpotting } from './cameras.js';
+import { arrivalPoints, rollArrival, layArrivals, ARRIVALS_MAX } from './arrivals.js';
 import { doorsOfRoom, controlDoors, workControl, setJammer, nearestHazard, turnValve, CONTROL_ACTS, WORKED_KINDS } from './controls.js';
 import {
   spriteRole, spriteTurn, SPRITE_SLOTS, cellRect, keyBlack, tokenDirFor
@@ -149,7 +150,7 @@ const PLAY_TOOLS = ['fog', 'start', 'contact', 'noise', 'light', 'trigger', 'are
 
 /* Markers that are part of the deck rather than laid on it mid-session: a
    click in play WORKS them (or leaves them be), it never lifts them. */
-const FIXTURES = new Set(['cogitator', 'turret', 'shrine', 'vent', 'teleport', 'lamp', 'stairs', 'drop', 'lever', 'entry', 'control', 'valve', 'exit', 'camera']);
+const FIXTURES = new Set(['cogitator', 'turret', 'shrine', 'vent', 'teleport', 'lamp', 'stairs', 'drop', 'lever', 'entry', 'control', 'valve', 'exit', 'camera', 'arrival']);
 // The colours a lamp can be given from the menu.
 const LAMP_COLOURS = [['#ffd59a', 'Lamp-warm'], ['#f4f1e8', 'White'], ['#ff5a3c', 'Red (alarm)'], ['#7ee08a', 'Green'], ['#7fb8ff', 'Blue']];
 const FACINGS = ['North', 'North-east', 'East', 'South-east', 'South', 'South-west', 'West', 'North-west'];
@@ -791,6 +792,24 @@ function drawEntry(ctx, x0, y0, px, mk, inUse) {
     ctx.stroke();
     ctx.restore();
   }
+}
+
+/* An enemy entry point: a dark red disc, its number on it. */
+function drawArrival(ctx, x0, y0, px, n) {
+  const mx = x0 + px / 2, my = y0 + px / 2;
+  ctx.save();
+  ctx.fillStyle = 'rgba(60,10,10,0.88)';
+  ctx.strokeStyle = '#ef5350';
+  ctx.lineWidth = Math.max(1.5, px * 0.06);
+  ctx.setLineDash([px * 0.1, px * 0.06]);
+  ctx.beginPath(); ctx.arc(mx, my, px * 0.4, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+  ctx.setLineDash([]);
+  ctx.fillStyle = '#ffcdd2';
+  ctx.font = `800 ${Math.round(px * 0.44)}px system-ui, sans-serif`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(String(n), mx, my + px * 0.02);
+  ctx.restore();
 }
 
 /* A security camera: a body on a bracket pointing where it faces, its lens
@@ -2937,6 +2956,17 @@ export default function BattleMap({
     patch({ walls: setWall(m.walls, edge, on) });
   };
 
+  /* AN ARRIVAL: a d6 rolled (or a point given) and hidden contacts brought in
+     there, told to the GM with the roll. */
+  const bringIn = (point, count = 1) => {
+    const roll = point ? point.n : 1 + Math.floor(Math.random() * 6);
+    const r = rollArrival(m, roll, { name: 'Hostile', count });
+    if (!r) return;
+    patch(r.patch);
+    tell('Arrival', `${point ? 'Brought in' : `Rolled ${roll}`}: entry point ${r.point.n} (${r.point.x}, ${r.point.y}). `
+      + `${r.placed.length} hidden contact${r.placed.length === 1 ? '' : 's'}, a blip on the auspex until the party sees ${r.placed.length === 1 ? 'it' : 'them'}.`);
+  };
+
   /* A CONTROL PANEL worked (controls.js): its doors open, shut, lock or
      unlock, each through playDoor; a door with a jammer on it holds. Heard as
      doors opening. */
@@ -3336,6 +3366,12 @@ export default function BattleMap({
       else if (markerType === 'valve') markers[k] = { type: 'valve', label: 'Valve', ...(nearestHazard(m, pos) || { hazard: null, cells: [] }), on: true };
       else if (markerType === 'turret') {
         markers[k] = { type: 'turret', label: markerTypeById('turret').name, facing: turretFacing };
+      } else if (markerType === 'arrival') {
+        // The lowest number not yet on the deck.
+        const used = new Set(arrivalPoints(m).map((pt) => pt.n));
+        let n = 1;
+        while (used.has(n) && n < ARRIVALS_MAX) n++;
+        markers[k] = { type: 'arrival', label: `Entry point ${n}`, n };
       } else if (markerType === 'camera') {
         markers[k] = { type: 'camera', label: markerTypeById('camera').name, facing: turretFacing };
       } else if (markerType === 'lever') {
@@ -4702,6 +4738,7 @@ export default function BattleMap({
           return;
         }
         if (mk.type === 'turret') { withContactShadow(ctx, px, z, () => drawTurret(ctx, cx * px, cy * px, px, mk.facing, mk.state)); return; }
+        if (mk.type === 'arrival') { drawArrival(ctx, cx * px, cy * px, px, mk.n); return; }
         if (mk.type === 'camera') { drawCamera(ctx, cx * px, cy * px, px, mk.facing, mk.state, mk.tripped); return; }
         if (mk.type === 'shrine') { withContactShadow(ctx, px, z, () => drawShrine(ctx, cx * px, cy * px, px)); return; }
         if (mk.type === 'vent') { drawVent(ctx, cx * px, cy * px, px, tokenAt('marker', 'vent', null, cx, cy)); return; }
@@ -6282,6 +6319,21 @@ export default function BattleMap({
       + ' Its doors, markers, triggers and areas came with it. Undo takes it back off.');
   };
 
+  /* LAY ENTRY POINTS (arrivals.js): up to six, numbered, where the enemy
+     comes from: crawlway ends, ways in, dead ends, spread from the start. */
+  const arrivalsIt = () => {
+    const seed = genSeed.trim() || newSeed();
+    const r = layArrivals(m, { seed });
+    if (!r.placed.length) {
+      setDeckMsg(arrivalPoints(m).length >= ARRIVALS_MAX ? 'This deck already has six entry points.' : 'There is nowhere on this deck to lay an entry point.');
+      return;
+    }
+    setGenSeed(seed);
+    patch({ markers: r.markers });
+    setDeckMsg(`${r.placed.length} enemy entry point${r.placed.length === 1 ? '' : 's'} laid, numbered for a d6.`
+      + ' In play, right-click anywhere and Roll an arrival: hostiles come in at the point the die picks, hidden until seen. Undo takes them back.');
+  };
+
   /* ADD WAYS IN to the deck on the map, however it was made: whichever of
      the airlock, the breach and the hatch it lacks, on its outer edge. The
      start flag goes to the airlock only when there is none set. */
@@ -6898,6 +6950,13 @@ export default function BattleMap({
   };
   const menuActions = () => {
     const a = [];
+    /* AN ARRIVAL (arrivals.js): a d6 for which entry point the enemy comes
+       in at, as hidden contacts. Offered wherever the deck has entry points. */
+    if (arrivalPoints(m).length) {
+      for (const n of [1, 2, 3]) {
+        a.push({ key: 'arr-roll-' + n, label: `Roll an arrival (d6): ${n} hostile${n === 1 ? '' : 's'}`, run: () => bringIn(null, n) });
+      }
+    }
     /* THE DOOR UNDER THE POINTER. A click opens or shuts a door and nothing
        else, so jamming one — the mechanism wrecked, the lock fused — is asked
        for here, by name, on the door that was right-clicked. */
@@ -7234,6 +7293,12 @@ export default function BattleMap({
             () => setDrop({ from: d.id, label: 'Foot of the shaft from ' + (d.name || 'a deck') })))
         ]);
       }
+    }
+    if (mkHere && mkHere.type === 'arrival') {
+      add('h-arr', 'Its number', [1, 2, 3, 4, 5, 6].map((n) => radio('arr-n' + n, `Entry point ${n}`, mkHere.n === n,
+        () => patch({ markers: { ...m.markers, [hereKey]: { ...mkHere, n, label: `Entry point ${n}` } } }))));
+      add('h-arr-go', 'Bring them in here', [1, 2, 3].map((n) => radio('arr-in' + n, `${n} hostile${n === 1 ? '' : 's'}`, false,
+        () => bringIn({ n: mkHere.n }, n))));
     }
     if (mkHere && mkHere.type === 'exit') {
       const others = (decks.length ? decks : (library && library.decks) || [])
@@ -8435,6 +8500,10 @@ export default function BattleMap({
                 <input type="checkbox" checked={xanderSecret} onChange={(e) => setXanderSecret(e.target.checked)} />
                 <span>one behind a secret door</span>
               </label>
+              <button type="button" className="rt-btn ghost" onClick={arrivalsIt}
+                title="Lay up to six numbered enemy entry points where they would come from: crawlway ends, ways in, dead ends, away from the start.">
+                Lay entry points
+              </button>
               <button type="button" className="rt-btn ghost" onClick={entriesIt}
                 title="Add the ways in this deck lacks: a main airlock, a boarding breach and a maintenance hatch on its outer edge.">
                 Add ways in
@@ -9054,6 +9123,13 @@ export default function BattleMap({
               A way to another deck. Right-click it to choose the deck it leads to and whether it goes up or down,
               and lay a matching one on that deck leading back: the party comes out at it. In play a click takes
               them, and the deck left behind is kept as it stands for when they return.
+            </span>
+          )}
+          {markerType === 'arrival' && (
+            <span className="rt-bm-hint">
+              An enemy entry point, numbered 1 to 6 (the next free number). In play, right-click anywhere and Roll an
+              arrival: a d6 picks the point, and hostiles come in there as hidden contacts. Right-click a point to
+              renumber it or bring them in there.
             </span>
           )}
           {markerType === 'camera' && (

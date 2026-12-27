@@ -80,7 +80,6 @@ import { generateDeck, growDeck as buildAroundDeck, newSeed, DECK_STYLES, styleB
 import { deckStructure, describeStructure } from './deckgraph.js';
 import { placePaths, describePaths, PATH_LEVELS } from './deckpaths.js';
 import { placeEntries, entriesOn, entryInUse, entryWayById, ENTRY_WAYS } from './deckentries.js';
-import { GALLOWDARK_LAYOUTS, GALLOWDARK_CREDIT, gallowdarkDeck, gallowdarkName } from './gallowdark.js';
 import {
   spriteRole, spriteTurn, SPRITE_SLOTS, cellRect, keyBlack, tokenDirFor
 } from './spritesheet.js';
@@ -1679,8 +1678,6 @@ export default function BattleMap({
      maintenance hatch on the deck's outer edge. The GM picks one at the
      table and the start flag follows. On by default. */
   const [genEntries, setGenEntries] = useState(true);
-  // Which of Squad Games' Gallowdark boards to lay (gallowdark.js).
-  const [gdLayout, setGdLayout] = useState(1);
   /* The GM's own quests, kept in this browser, and the one being written:
      picking a saved one copies it here to change; Save writes it back. */
   const [myQuests, setMyQuests] = useState(() => {
@@ -4711,24 +4708,6 @@ export default function BattleMap({
       }
     }
 
-    // 6b2½. THE CREDIT (map.credit): who designed the layout, in the deck's
-    //       bottom-left corner on every view, the table's included. A
-    //       licence such as Squad Games' asks for it wherever the map is used.
-    if (m.credit) {
-      ctx.save();
-      const fs = Math.max(10, Math.round(px * 0.32));
-      ctx.font = `600 ${fs}px system-ui, sans-serif`;
-      ctx.textBaseline = 'bottom';
-      ctx.textAlign = 'left';
-      const tx = px * 0.3, ty = m.rows * px - px * 0.25;
-      const tw = ctx.measureText(m.credit).width;
-      ctx.fillStyle = 'rgba(4,6,10,0.72)';
-      ctx.fillRect(tx - 6, ty - fs * 1.3, tw + 12, fs * 1.45);
-      ctx.fillStyle = 'rgba(236,230,214,0.95)';
-      ctx.fillText(m.credit, tx, ty);
-      ctx.restore();
-    }
-
     // 6b3. Named areas (areas.js): on the GM's screens all of them, on the
     //      table's only those the GM has shown it, and there only on squares
     //      the party has seen, so a label never gives away a room in the dark.
@@ -6087,31 +6066,6 @@ export default function BattleMap({
     setDeckMsg(`Added ${n} way${n === 1 ? '' : 's'} round${hid ? ', one behind a secret door' : ''} (seed ${x.seed}):`
       + ` ${x.before.loops} loop${x.before.loops === 1 ? '' : 's'} before, ${x.after.loops} now. Undo takes ${n === 1 ? 'it' : 'them'} back.`);
   };
-  /* A GALLOWDARK BOARD (gallowdark.js): one of Squad Games' thirteen, laid
-     as a deck in place of what is drawn. The ground and the grid's
-     calibration are kept; everything placed on the old deck goes, as when a
-     deck is generated. The board carries its credit, which the licence asks
-     to be shown wherever it is used. */
-  const layGallowdark = async () => {
-    const d = gallowdarkDeck(gdLayout);
-    if (!d) return;
-    if (Object.keys(m.floor).length && !await confirmInMap({
-      title: `Lay ${d.name}?`,
-      body: 'Squad Games\u2019 board takes the place of what is drawn here. The ground and the grid\u2019s'
-        + ' calibration are kept. Undo brings this deck back.',
-      yes: 'Lay it'
-    })) return;
-    const { name, ...deck } = d;
-    patch({
-      ...deck,
-      props: [], hazards: {}, contacts: {}, triggers: [], explored: {}, mapped: {}, light: {}, obscuring: {},
-      viewpoint: null, quest: null, outline: 'square'
-    });
-    setDeckMsg(`${name}: 28 \u00d7 24 squares, a tile of the board to every 4 \u00d7 4. Hatchways start shut;`
-      + ' breach points are walls until blown (click one in play); teleport pads lead to each other. The party'
-      + ` starts in drop zone A. ${GALLOWDARK_CREDIT}, under CC BY 4.0. Save it to the library to keep it.`);
-  };
-
   /* ADD WAYS IN to the deck on the map, however it was made: whichever of
      the airlock, the breach and the hatch it lacks, on its outer edge. The
      start flag goes to the airlock only when there is none set. */
@@ -8150,16 +8104,6 @@ export default function BattleMap({
             <button type="button" className="rt-btn" onClick={rollDeck}>
               Generate deck
             </button>
-          </div>
-          <div className="rt-bm-bar">
-            <label className="rt-bm-num" title={`Kill Team Gallowdark boards from Squad Games' map pack: 1 to 8 plain, 9 to 13 Gallowdark+ with teleport pads and barrels. ${GALLOWDARK_CREDIT}.`}>
-              <span>Gallowdark</span>
-              <select aria-label="Gallowdark layout" value={gdLayout} onChange={(e) => setGdLayout(Number(e.target.value))}>
-                {GALLOWDARK_LAYOUTS.map((l) => <option key={l.n} value={l.n}>{gallowdarkName(l.n)}</option>)}
-              </select>
-            </label>
-            <button type="button" className="rt-btn ghost" onClick={layGallowdark}>Lay this board</button>
-            <span className="rt-bm-hint" style={{ margin: 0 }}>{GALLOWDARK_CREDIT}</span>
           </div>
           {Object.keys(m.floor).length > 0 && (
             <div className="rt-bm-bar">

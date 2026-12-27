@@ -394,10 +394,6 @@ export const EMPTY_MAP = {
      'organic' as worn rock. Drawing only: every rule stays on the squares. */
   outline: 'square',
   markers: {},          // { 'x,y': { type, label } } — scenery
-  // Who designed the layout, drawn in the corner of the deck wherever it is
-  // shown: a licence's attribution (Squad Games' maps are CC BY 4.0 and ask
-  // for it in every use) or the GM's own byline. Plain text, one line.
-  credit: '',
   // Fog of war. `explored` is what the party has seen; `fog` is whether the
   // map is drawn with it. The two are separate so turning fog off to check
   // something does not throw away what was explored.
@@ -545,8 +541,8 @@ export const DOOR_KINDS = [
   /* A BREACH POINT: a weak stretch of wall, cut and charged. Shut, it is a
      wall like any other; blown (open), it is a hole for good, and it never
      shuts again (see playDoor). Everyone can see where one is: it is the
-     blowing that costs. Kill Team's Gallowdark breach points, and a boarding
-     party's way through a bulkhead that will not open. */
+     blowing that costs: a boarding party's way through a bulkhead that will
+     not open. */
   { id: 'breach', name: 'Breach point', ap: 20, oneWay: true,
     note: 'A wall until it is blown (a melta charge, or a Demolition Test); then open for good. Anyone right beside it on the far side takes the blast.' }
 ];
@@ -829,8 +825,8 @@ export const MARKER_TYPES = [
   { id: 'shrine', name: 'Shrine (sanctified ground)', colour: '#f1c40f' },
   // One end of a crawlway. Two vents share a `pair` and lead to each other.
   { id: 'vent', name: 'Vent / crawlway', colour: '#95a5a6' },
-  // A teleport pad: paired as vents are, and gone through at once. Kill
-  // Team's Gallowdark+ pads; a ship's teleportarium, or a xenos gate.
+  // A teleport pad: paired as vents are, and gone through at once: a ship's
+  // teleportarium, or a xenos gate.
   { id: 'teleport', name: 'Teleport pad (pair)', colour: '#4fd6e6' },
   // A point light: it lights what it can see out to its reach, walls and
   // shut doors casting shadows. See LAMP_* and lampLight.
@@ -1207,7 +1203,6 @@ export function readMap(m) {
     motion: src.motion !== false,
     triggers: readTriggers(src.triggers),
     areas: readAreas(src.areas),
-    credit: typeof src.credit === 'string' ? src.credit.replace(/\s+/g, ' ').trim().slice(0, 160) : '',
     props: readProps(src.props, int(src.cols, EMPTY_MAP.cols, MIN_GRID, MAX_GRID), int(src.rows, EMPTY_MAP.rows, MIN_GRID, MAX_GRID)),
     sketch: readSketch(src.sketch),
     quest: readQuest(src.quest),

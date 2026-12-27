@@ -1,7 +1,7 @@
 // Self-check for the deck as a graph. Run: node src/deckgraph.check.mjs
 import assert from 'node:assert/strict';
 import { deckGraph, deckStructure, describeStructure, roomLike, hopsFrom } from './deckgraph.js';
-import { readMap, cellKey } from './battlemap.js';
+import { readMap, cellKey, playDoor, doorPassable, placeVent, ventPartner, crawlThrough } from './battlemap.js';
 
 /* Decks drawn square by square: rooms are boxes, corridors runs a square wide,
    a door on the square where a corridor meets a room. */
@@ -132,5 +132,40 @@ const ring = ringSpec(({ run, door }) => { door(5, 11); run(line(6, 11, 10, 11))
 assert.equal(describeStructure(deckStructure({ cols: 18, rows: 16, ...ring })), '8 places · 1 loop · 0 dead ends · 0 chokepoints · farthest 4 doors away');
 assert.equal(describeStructure(deckStructure({ cols: 16, rows: 8, ...chain })), '3 places · no loops · 2 dead ends · 1 chokepoint · farthest 2 doors away');
 assert.equal(describeStructure(deckStructure({})), 'Nothing drawn yet.');
+
+/* ------------------- breach points and teleport pads ------------------- */
+{
+  // Two rooms with a two-square breach point between them.
+  const two = deck(({ room, door }) => {
+    room(1, 1, 4, 4); room(7, 1, 10, 4);
+    door(5, 2, 'breach'); door(6, 2, 'breach');
+  });
+  const m = readMap({ cols: 12, rows: 6, ...two });
+  assert.equal(doorPassable(m.doors['5,2']), false, 'sealed, a wall');
+  assert.deepEqual(deckGraph(m).ways.map((w) => w.via), ['breach'], 'sealed: a way only by force');
+  assert.equal(deckStructure(m).places, 2);
+  const blown = playDoor(m, { x: 5, y: 2 });
+  assert.equal(blown.doors['5,2'].state, 'open');
+  assert.equal(blown.doors['6,2'].state, 'open', 'blown whole');
+  const after = readMap({ ...m, ...blown });
+  assert.ok(doorPassable(after.doors['6,2']));
+  assert.deepEqual(deckGraph(after).ways.map((w) => w.via), ['door']);
+  assert.deepEqual(playDoor(after, { x: 5, y: 2 }), {}, 'blown, it never shuts');
+  assert.deepEqual(playDoor(after, { x: 6, y: 2 }, 'closed'), {}, 'not even asked by name');
+  assert.equal(playDoor(m, { x: 5, y: 2 }, 'jammed').doors['5,2'].state, 'open', 'a sealed one only ever blows');
+
+  // Pads pair with pads, never with vents; one leads to the other at once.
+  let t = readMap({ cols: 12, rows: 6, ...two });
+  t = readMap({ ...t, ...placeVent(t, { x: 2, y: 2 }, 'Pad', 'teleport') });
+  t = readMap({ ...t, ...placeVent(t, { x: 3, y: 3 }, 'Vent', 'vent') });
+  t = readMap({ ...t, ...placeVent(t, { x: 9, y: 3 }, 'Pad', 'teleport') });
+  assert.equal(t.markers['2,2'].pair, t.markers['9,3'].pair);
+  assert.equal(t.markers['3,3'].pair, null, 'a vent waits for a vent');
+  assert.deepEqual(ventPartner(t, { x: 2, y: 2 }), { x: 9, y: 3 });
+  assert.deepEqual(crawlThrough(t, { x: 2, y: 2 }).viewpoint, { x: 9, y: 3 });
+  // The two rooms are joined twice now: by force (the breach) and by the pads.
+  const g = deckGraph(t);
+  assert.deepEqual(g.ways.map((w) => w.via).sort(), ['breach', 'teleport']);
+}
 
 console.log('deckgraph.check: ok');

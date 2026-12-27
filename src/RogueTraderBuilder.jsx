@@ -2068,6 +2068,9 @@ const CSS = `
 .rt-bm-ownquest-h{display:block;font-size:11px;letter-spacing:.08em;text-transform:uppercase;opacity:.75;}
 .rt-bm-quest{margin:8px 0;padding:10px 14px;border:1px solid rgba(241,196,15,.55);background:rgba(40,32,8,.85);border-radius:6px;}
 .rt-bm-quest h4{margin:0;color:#f1c40f;}
+.rt-bm-board{border-color:rgba(231,76,60,.6);background:rgba(44,14,10,.85);}
+.rt-bm-board h4{color:#ff8a65;}
+.rt-bm-board-log{margin:6px 0 6px 18px;padding:0;font-size:13px;opacity:.9;}
 .rt-bm-quest-brief{margin:6px 0;font-size:14px;font-style:italic;}
 .rt-bm-quest-goals{list-style:none;margin:6px 0;padding:0;display:flex;flex-wrap:wrap;gap:4px 14px;}
 .rt-bm-sprung{margin:8px 0;padding:10px 14px;border:1px solid rgba(200,140,255,.6);background:rgba(40,16,60,.85);

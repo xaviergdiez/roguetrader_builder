@@ -394,6 +394,10 @@ export const EMPTY_MAP = {
      'organic' as worn rock. Drawing only: every rule stays on the squares. */
   outline: 'square',
   markers: {},          // { 'x,y': { type, label } } — scenery
+  // A boarding action fought on this deck (boarding.js): the method, whose
+  // side the party is on, the tally of the opposed Command tests, and the
+  // objectives the party holds. Null when there is none.
+  boarding: null,
   // Fog of war. `explored` is what the party has seen; `fog` is whether the
   // map is drawn with it. The two are separate so turning fog off to check
   // something does not throw away what was explored.
@@ -559,6 +563,28 @@ export const doorBlinds = (d) => Boolean(d) && d.kind !== 'gate' && doorBlocks(d
 export const doorHidden = (d) => Boolean(d) && d.kind === 'secret' && !d.found;
 export const doorKindById = (id) =>
   DOOR_KINDS.find((d) => d.id === id) || DOOR_KINDS[0];
+
+/* A BOARDING ACTION's record (boarding.js has what is done with it). Read
+   here, with the rest of the map, so a deck saved mid-action opens with the
+   tally where it was. */
+export const BOARDING_METHOD_IDS = ['assault', 'dock', 'teleport', 'hitrun'];
+export function readBoarding(v) {
+  if (!v || typeof v !== 'object' || !BOARDING_METHOD_IDS.includes(v.method)) return null;
+  const n = (x) => Math.max(0, Math.min(99, Math.floor(Number(x) || 0)));
+  const keys = (list) => [...new Set((Array.isArray(list) ? list : []).filter((k) => typeof k === 'string' && /^-?\d{1,4},-?\d{1,4}$/.test(k)))].slice(0, 24);
+  const t = v.tally && typeof v.tally === 'object' ? v.tally : {};
+  return {
+    method: v.method,
+    side: v.side === 'defend' ? 'defend' : 'attack',
+    tally: { attacker: n(t.attacker), defender: n(t.defender) },
+    round: n(v.round),
+    taken: keys(v.taken),
+    counted: keys(v.counted),
+    log: (Array.isArray(v.log) ? v.log : []).filter((e) => e && typeof e === 'object').slice(-30)
+      .map((e) => ({ round: n(e.round), a: n(e.a), d: n(e.d), held: n(e.held), note: String(e.note || '').slice(0, 200) })),
+    winner: ['attacker', 'defender', 'withdrawn'].includes(v.winner) ? v.winner : null
+  };
+}
 
 /* A door was once stored as the bare state string. Both shapes are read, so
    a map saved before hatches existed still opens with its bulkheads intact
@@ -1262,6 +1288,7 @@ export function readMap(m) {
     motion: src.motion !== false,
     triggers: readTriggers(src.triggers),
     areas: readAreas(src.areas),
+    boarding: readBoarding(src.boarding),
     props: readProps(src.props, int(src.cols, EMPTY_MAP.cols, MIN_GRID, MAX_GRID), int(src.rows, EMPTY_MAP.rows, MIN_GRID, MAX_GRID)),
     sketch: readSketch(src.sketch),
     quest: readQuest(src.quest),

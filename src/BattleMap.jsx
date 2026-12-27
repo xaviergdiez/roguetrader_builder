@@ -84,6 +84,7 @@ import { joinDecks, JOIN_SIDES } from './deckjoin.js';
 import { camerasSpotting } from './cameras.js';
 import { arrivalPoints, rollArrival, layArrivals, ARRIVALS_MAX } from './arrivals.js';
 import { FURNITURE, FURNITURE_GROUPS, furnitureById, layFurniture } from './furniture.js';
+import { BOARDING_METHODS, boardingMethodById, startBoarding, boardingObjectives, holdObjective, resolveBoardingRound, withdrawBoarding, boardingStanding, BOARDING_TARGET } from './boarding.js';
 import { doorsOfRoom, controlDoors, workControl, setJammer, nearestHazard, turnValve, CONTROL_ACTS, WORKED_KINDS } from './controls.js';
 import {
   spriteRole, spriteTurn, SPRITE_SLOTS, cellRect, keyBlack, tokenDirFor
@@ -1833,6 +1834,13 @@ export default function BattleMap({
     setQuestMsg(ok ? msg : 'The browser has no room left to keep that quest.');
   };
   const [questOpen, setQuestOpen] = useState(true);
+  // The boarding action (boarding.js): how it is started from the Deck
+  // panel, and the round's two Command tests as the GM types them.
+  const [boardMethod, setBoardMethod] = useState('assault');
+  const [boardSide, setBoardSide] = useState('attack');
+  const [boardOpen, setBoardOpen] = useState(true);
+  const [boardA, setBoardA] = useState('');
+  const [boardD, setBoardD] = useState('');
   const [genSeed, setGenSeed] = useState('');
   // Held as text, not numbers: a half-typed "1" on the way to "120" must not
   // be read as a grid of one and clamp the box out from under the typing.
@@ -2276,7 +2284,10 @@ export default function BattleMap({
           + ' Nothing on the map changes; Undo is not needed. Right-click the exit to have it lead to a deck.',
         yes: 'They are out'
       })) return;
-      tell('Exit', 'The party is off the deck.');
+      if (m.boarding && !m.boarding.winner) {
+        patch(withdrawBoarding(m));
+        tell('Exit', 'The party is off the deck: the boarding action ends with their withdrawal.');
+      } else tell('Exit', 'The party is off the deck.');
       return;
     }
     const name = deck.name || 'Untitled deck';
@@ -6340,6 +6351,28 @@ export default function BattleMap({
       + ' Its doors, markers, triggers and areas came with it. Undo takes it back off.');
   };
 
+  /* A BOARDING ACTION (boarding.js), fought on this deck: the way in the
+     method uses (laid if the deck lacks it), the party's start there when
+     it attacks or the boarders hidden there when it defends. */
+  const boardIt = async () => {
+    if (m.boarding && !m.boarding.winner && !await confirmInMap({
+      title: 'Start a new boarding action?',
+      body: 'This deck already has one running. Its tally and log are replaced. Undo (Cmd/Ctrl+Z) brings it back.',
+      yes: 'Start again'
+    })) return;
+    const seed = genSeed.trim() || newSeed();
+    const r = startBoarding(m, { method: boardMethod, side: boardSide, seed });
+    if (!r) { setDeckMsg('There is nowhere on this deck for that way in.'); return; }
+    patch(r.patch);
+    setBoardOpen(true); setBoardA(''); setBoardD('');
+    const b = boardingMethodById(boardMethod);
+    const objs = boardingObjectives({ ...m, ...r.patch }).length;
+    setDeckMsg(`Boarding action started: ${b.name.toLowerCase()}${r.laid ? ' (the way in was laid for it)' : ''}.`
+      + (boardSide === 'attack' ? ' The party starts at the way in.' : ' The boarders wait there, hidden until seen.')
+      + (objs ? ` ${objs} objective${objs === 1 ? '' : 's'} to fight over.` : ' Place objective markers for the party to take: each one taken is a Degree of Success in the next round.')
+      + ' The Boarding action card keeps the tally.');
+  };
+
   /* LAY ENTRY POINTS (arrivals.js): up to six, numbered, where the enemy
      comes from: crawlway ends, ways in, dead ends, spread from the start. */
   const arrivalsIt = () => {
@@ -8522,6 +8555,23 @@ export default function BattleMap({
                 <input type="checkbox" checked={xanderSecret} onChange={(e) => setXanderSecret(e.target.checked)} />
                 <span>one behind a secret door</span>
               </label>
+              <label className="rt-bm-num" title={boardingMethodById(boardMethod).note}>
+                <span>Boarding</span>
+                <select aria-label="Boarding method" value={boardMethod} onChange={(e) => setBoardMethod(e.target.value)}>
+                  {BOARDING_METHODS.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
+                </select>
+              </label>
+              <label className="rt-bm-num" title="Whose side the party is on: boarding this ship, or holding it against boarders.">
+                <span>Party</span>
+                <select aria-label="Party's side" value={boardSide} onChange={(e) => setBoardSide(e.target.value)}>
+                  <option value="attack">boards it</option>
+                  <option value="defend">defends it</option>
+                </select>
+              </label>
+              <button type="button" className="rt-btn ghost" onClick={boardIt}
+                title={`Fight the ship's boarding action on this deck: opposed Command tests each round, first to ${BOARDING_TARGET} Degrees of Success, with each objective the party takes counted for its side.`}>
+                Start the boarding action
+              </button>
               <button type="button" className="rt-btn ghost" onClick={arrivalsIt}
                 title="Lay up to six numbered enemy entry points where they would come from: crawlway ends, ways in, dead ends, away from the start.">
                 Lay entry points
@@ -9648,6 +9698,87 @@ export default function BattleMap({
           </>)}
         </div>
       )}
+
+      {/* THE BOARDING ACTION, for the GM: the tally of the opposed Command
+          tests, the objectives the party holds, and the round to resolve. */}
+      {m.boarding && !projecting && (() => {
+        const b = m.boarding;
+        const method = boardingMethodById(b.method);
+        const objs = boardingObjectives(m);
+        const fresh = objs.filter((o) => o.held && !b.counted.includes(o.k)).length;
+        const partyIs = b.side === 'attack' ? 'Boarders (the party)' : 'Boarders';
+        const themIs = b.side === 'attack' ? 'Defenders' : 'Defenders (the party)';
+        const resolve = () => {
+          const r = resolveBoardingRound(m, { attackerDoS: boardA, defenderDoS: boardD });
+          if (!r) return;
+          patch(r.patch);
+          setBoardA(''); setBoardD('');
+          const partyWon = r.winner && (r.winner === 'attacker') === (b.side === 'attack');
+          tell(`Boarding action, round ${b.round + 1}`, `Boarders ${r.a} · defenders ${r.d} Degrees of Success`
+            + (r.held ? ` (${r.held} for objectives the party took)` : '') + '. '
+            + (r.winner ? (partyWon ? 'The party’s side wins: ' : 'The party’s side loses: ') + (r.winner === 'attacker' ? 'the ship is taken.' : 'the boarders are thrown back.')
+              : `Now ${r.tally.attacker} to ${r.tally.defender}, first to ${BOARDING_TARGET}.`));
+        };
+        return (
+          <div className="rt-bm-quest rt-bm-board" role="region" aria-label="Boarding action">
+            <div className="rt-sechead">
+              <h4>Boarding action: {method ? method.name : b.method}{b.winner ? ' ✓' : ''}</h4>
+              <button type="button" className="rt-btn ghost" onClick={() => setBoardOpen((o) => !o)}
+                aria-expanded={boardOpen ? 'true' : 'false'}>{boardOpen ? 'Hide' : 'Show'}</button>
+            </div>
+            {boardOpen && (<>
+              <p className="rt-bm-quest-brief"><strong>{boardingStanding(b)}</strong></p>
+              {method && <p className="rt-bm-hint">{method.note}{b.side === 'defend' ? ' The party holds the ship against them.' : ''}</p>}
+              {objs.length > 0 ? (
+                <ul className="rt-bm-quest-goals" aria-label="Objectives">
+                  {objs.map((o) => (
+                    <li key={o.k}>
+                      <label className="rt-bm-num" title="Taken by the party: a Degree of Success for its side in the next round, once.">
+                        <input type="checkbox" checked={o.held} disabled={!!b.winner}
+                          onChange={() => patch(holdObjective(m, o.k, !o.held))} />
+                        <span>{o.label}{o.held && b.counted.includes(o.k) ? ' (counted)' : ''}</span>
+                      </label>
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <p className="rt-bm-hint">No objectives on this deck. Place objective markers (the bridge, the enginarium) for the party to take: each one is a Degree of Success for its side.</p>
+              )}
+              {!b.winner && (
+                <div className="rt-bm-bar">
+                  <label className="rt-bm-num" title="The attacking commander's opposed Command test: Degrees of Success, 0 on a failure.">
+                    <span>{partyIs}</span>
+                    <input type="number" min="0" max="20" value={boardA} placeholder="DoS" aria-label="Boarders' Degrees of Success"
+                      onChange={(e) => setBoardA(e.target.value)} />
+                  </label>
+                  <label className="rt-bm-num" title="The defending commander's opposed Command test: Degrees of Success, 0 on a failure.">
+                    <span>{themIs}</span>
+                    <input type="number" min="0" max="20" value={boardD} placeholder="DoS" aria-label="Defenders' Degrees of Success"
+                      onChange={(e) => setBoardD(e.target.value)} />
+                  </label>
+                  <button type="button" className="rt-btn" onClick={resolve}
+                    title={`The difference goes to the side with more, and the first to ${BOARDING_TARGET} wins.${fresh ? ` ${fresh} objective${fresh === 1 ? '' : 's'} taken since the last round are added to the party's side.` : ''}`}>
+                    Resolve round {b.round + 1}{fresh ? ` (+${fresh})` : ''}
+                  </button>
+                  <button type="button" className="rt-btn ghost" onClick={() => { patch(withdrawBoarding(m)); tell('Boarding action', 'The boarders withdraw.'); }}
+                    title="The boarders pull out: the action ends here. Reaching an exit point in play does the same.">Withdraw</button>
+                </div>
+              )}
+              {b.log.length > 0 && (
+                <ol className="rt-bm-board-log" aria-label="Rounds">
+                  {b.log.map((e) => (
+                    <li key={e.round}>Round {e.round}: boarders {e.a} · defenders {e.d}{e.held ? ` (+${e.held} objective${e.held === 1 ? '' : 's'})` : ''}{e.note ? `. ${e.note}` : ''}</li>
+                  ))}
+                </ol>
+              )}
+              {tab === 'build' && (
+                <button type="button" className="rt-btn ghost" onClick={() => patch({ boarding: null })}
+                  title="The ways in, contacts and markers it laid stay on the deck">Drop the boarding action</button>
+              )}
+            </>)}
+          </div>
+        );
+      })()}
 
       {sprung && sprung.length > 0 && !projecting && (
         <div className="rt-bm-sprung" ref={sprungRef} role="status">

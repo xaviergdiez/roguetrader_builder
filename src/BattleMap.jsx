@@ -20,7 +20,7 @@ import {
   setStartRoom, startPlay, playDoor, regionAt, coverAt,
   wearCover, detonateTank, turretAt, turretCells, setTurret, setDeckTurrets,
   spreadWarp, sealWarp, sanctified, placeVent, ventPartner, crawlThrough, ventField, VENT_REACH_SQUARES,
-  lightAt, lightingById, caughtBy, caughtText, lampLight, LAMP_COLOUR, stairsOut, dropOut,
+  lightAt, lightingById, caughtBy, caughtText, lampLight, LAMP_COLOUR, stairsOut, dropOut, exitOut,
   WALL_EAST, WALL_SOUTH, edgeNear, hasWall, setWall, clearWallsAround
 } from './battlemap.js';
 import {
@@ -80,6 +80,7 @@ import { generateDeck, growDeck as buildAroundDeck, newSeed, DECK_STYLES, styleB
 import { deckStructure, describeStructure } from './deckgraph.js';
 import { placePaths, describePaths, PATH_LEVELS } from './deckpaths.js';
 import { placeEntries, entriesOn, entryInUse, entryWayById, ENTRY_WAYS } from './deckentries.js';
+import { doorsOfRoom, controlDoors, workControl, setJammer, nearestHazard, turnValve, CONTROL_ACTS, WORKED_KINDS } from './controls.js';
 import {
   spriteRole, spriteTurn, SPRITE_SLOTS, cellRect, keyBlack, tokenDirFor
 } from './spritesheet.js';
@@ -146,7 +147,7 @@ const PLAY_TOOLS = ['fog', 'start', 'contact', 'noise', 'light', 'trigger', 'are
 
 /* Markers that are part of the deck rather than laid on it mid-session: a
    click in play WORKS them (or leaves them be), it never lifts them. */
-const FIXTURES = new Set(['cogitator', 'turret', 'shrine', 'vent', 'teleport', 'lamp', 'stairs', 'drop', 'lever', 'entry']);
+const FIXTURES = new Set(['cogitator', 'turret', 'shrine', 'vent', 'teleport', 'lamp', 'stairs', 'drop', 'lever', 'entry', 'control', 'valve', 'exit']);
 // The colours a lamp can be given from the menu.
 const LAMP_COLOURS = [['#ffd59a', 'Lamp-warm'], ['#f4f1e8', 'White'], ['#ff5a3c', 'Red (alarm)'], ['#7ee08a', 'Green'], ['#7fb8ff', 'Blue']];
 const FACINGS = ['North', 'North-east', 'East', 'South-east', 'South', 'South-west', 'West', 'North-west'];
@@ -788,6 +789,83 @@ function drawEntry(ctx, x0, y0, px, mk, inUse) {
     ctx.stroke();
     ctx.restore();
   }
+}
+
+/* An exit point: a green plate with an arrow out and EXIT on it. */
+function drawExit(ctx, x0, y0, px) {
+  const mx = x0 + px / 2, my = y0 + px / 2;
+  ctx.save();
+  ctx.fillStyle = 'rgba(14,40,18,0.9)';
+  ctx.strokeStyle = '#66bb6a';
+  ctx.lineWidth = Math.max(1.5, px * 0.05);
+  const w = px * 0.8, h = px * 0.56;
+  ctx.beginPath(); ctx.rect(mx - w / 2, my - h / 2, w, h); ctx.fill(); ctx.stroke();
+  ctx.fillStyle = '#a5d6a7';
+  ctx.font = `800 ${Math.round(px * 0.2)}px system-ui, sans-serif`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('EXIT', mx, my - h * 0.18);
+  ctx.beginPath();
+  ctx.moveTo(mx - w * 0.28, my + h * 0.2); ctx.lineTo(mx + w * 0.16, my + h * 0.2);
+  ctx.lineTo(mx + w * 0.16, my + h * 0.06); ctx.lineTo(mx + w * 0.34, my + h * 0.24);
+  ctx.lineTo(mx + w * 0.16, my + h * 0.42); ctx.lineTo(mx + w * 0.16, my + h * 0.28);
+  ctx.lineTo(mx - w * 0.28, my + h * 0.28);
+  ctx.closePath(); ctx.fill();
+  ctx.restore();
+}
+
+/* A JAMMER (controls.js): a maglock clamp across its door, in hazard
+   orange, so the table sees the door is held. */
+function drawJammer(ctx, x0, y0, px) {
+  const mx = x0 + px / 2, my = y0 + px / 2;
+  ctx.save();
+  ctx.fillStyle = 'rgba(20,14,8,0.85)';
+  ctx.strokeStyle = '#ff9a3c';
+  ctx.lineWidth = Math.max(1.5, px * 0.05);
+  const w = px * 0.5, h = px * 0.26;
+  ctx.fillRect(mx - w / 2, my - h / 2, w, h);
+  ctx.strokeRect(mx - w / 2, my - h / 2, w, h);
+  ctx.fillStyle = '#ff9a3c';
+  ctx.beginPath(); ctx.arc(mx, my, px * 0.07, 0, Math.PI * 2); ctx.fill();
+  ctx.restore();
+}
+
+/* A door control panel: a console face with a row of lamps, green while any
+   door it works stands open, red while they are locked, amber otherwise. */
+function drawControl(ctx, x0, y0, px, mood) {
+  const mx = x0 + px / 2, my = y0 + px / 2;
+  ctx.save();
+  ctx.fillStyle = '#263238';
+  ctx.strokeStyle = '#80cbc4';
+  ctx.lineWidth = Math.max(1.2, px * 0.04);
+  const w = px * 0.66, h = px * 0.5;
+  ctx.beginPath(); ctx.rect(mx - w / 2, my - h / 2, w, h); ctx.fill(); ctx.stroke();
+  const lamp = { open: '#66ff8a', locked: '#ff5252', shut: '#ffc046', none: '#607d8b' }[mood] || '#607d8b';
+  for (let i = -1; i <= 1; i++) {
+    ctx.fillStyle = i === 0 ? lamp : '#90a4ae';
+    ctx.beginPath(); ctx.arc(mx + i * px * 0.17, my - h * 0.12, px * 0.055, 0, Math.PI * 2); ctx.fill();
+  }
+  ctx.fillStyle = '#90a4ae';
+  ctx.fillRect(mx - w * 0.32, my + h * 0.12, w * 0.64, h * 0.14);
+  ctx.restore();
+}
+
+/* A valve: a wheel on a pipe, green when it lets its hazard through, grey
+   when it is shut. */
+function drawValve(ctx, x0, y0, px, on) {
+  const mx = x0 + px / 2, my = y0 + px / 2, r = px * 0.3;
+  ctx.save();
+  ctx.strokeStyle = '#546e7a';
+  ctx.lineWidth = Math.max(2, px * 0.12);
+  ctx.beginPath(); ctx.moveTo(x0 + px * 0.05, my); ctx.lineTo(x0 + px * 0.95, my); ctx.stroke();
+  ctx.strokeStyle = on ? '#9ccc65' : '#90a4ae';
+  ctx.lineWidth = Math.max(1.5, px * 0.06);
+  ctx.beginPath(); ctx.arc(mx, my, r, 0, Math.PI * 2); ctx.stroke();
+  for (let i = 0; i < 3; i++) {
+    const a = (i / 3) * Math.PI;
+    ctx.beginPath(); ctx.moveTo(mx - Math.cos(a) * r, my - Math.sin(a) * r); ctx.lineTo(mx + Math.cos(a) * r, my + Math.sin(a) * r); ctx.stroke();
+  }
+  ctx.restore();
 }
 
 /* A teleport pad: a slate disc ringed in cyan, a T on it. With no partner
@@ -2120,6 +2198,41 @@ export default function BattleMap({
     if (library) { await library.open(deck.id); return; }
     await loadThisDeck(deck);
   };
+  /* AN EXIT POINT (battlemap.js exitOut): the party leaves the deck. One that
+     names a deck takes them there as stairs would; one that names none tells
+     the GM they are off the deck, which is where a raid ends. */
+  const takeExit = async (pos) => {
+    const ex = exitOut(m, pos);
+    if (!ex) return;
+    const list = decks.length ? decks : (library && library.decks) || [];
+    const deck = ex.to && list.find((d) => d.id === ex.to);
+    if (!deck) {
+      if (!await confirmInMap({
+        title: 'Leave the deck here?',
+        body: 'The party is off the deck: the raid, the rescue or the boarding party\u2019s withdrawal ends here.'
+          + ' Nothing on the map changes; Undo is not needed. Right-click the exit to have it lead to a deck.',
+        yes: 'They are out'
+      })) return;
+      tell('Exit', 'The party is off the deck.');
+      return;
+    }
+    const name = deck.name || 'Untitled deck';
+    if (library && library.travel && tab === 'play') {
+      if (!await confirmInMap({
+        title: `Out to \u201c${name}\u201d?`,
+        body: 'That deck takes this one\u2019s place on the table. This deck is kept as it stands. Undo (Cmd/Ctrl+Z) brings it straight back.',
+        yes: 'Go'
+      })) return;
+      const before = mapRef.current;
+      const ok = await library.travel(deck.id);
+      if (ok) remember(before);
+      gestureRef.current = false;
+      return;
+    }
+    if (library) { await library.open(deck.id); return; }
+    await loadThisDeck(deck);
+  };
+
   /* DOWN A DROP SHAFT (battlemap.js dropOut, arrivalOn's via 'drop'): as the
      stairs, but one way. The party lands at the foot of the shaft on the deck
      below, and nothing there leads back up the way they came. */
@@ -2794,6 +2907,28 @@ export default function BattleMap({
     patch({ walls: setWall(m.walls, edge, on) });
   };
 
+  /* A CONTROL PANEL worked (controls.js): its doors open, shut, lock or
+     unlock, each through playDoor; a door with a jammer on it holds. Heard as
+     doors opening. */
+  const operatePanel = (pos, act) => {
+    const r = workControl(m, pos, act);
+    if (!controlDoors(m, pos).length) {
+      tell('Door control', 'The panel lights, and works nothing: no door is wired to it. Right-click it to pick its doors.');
+      return;
+    }
+    if (r.patch) patch({ ...r.patch, contacts: noisePing(m, pos, 'door') });
+    const what = { open: 'open', close: 'shut', lock: 'lock', unlock: 'unlock' }[r.act];
+    tell('Door control', (r.worked ? `${r.worked} door${r.worked === 1 ? '' : 's'} ${what === 'open' ? 'grind open' : what === 'shut' ? 'slam shut' : what === 'lock' ? 'shut and lock' : 'unlock'}.` : 'Nothing moves.')
+      + (r.held ? ` ${r.held} held by a jammer.` : ''));
+  };
+  // A VALVE turned (controls.js): its hazard shut off, or let through again.
+  const operateValve = (pos) => {
+    const r = turnValve(m, pos);
+    if (!r) { tell('Valve', 'It turns, and nothing flows: no hazard is piped to it. Right-click it to link the one nearest.'); return; }
+    patch(r.patch);
+    tell('Valve', r.on ? 'The valve opens and it pours back in.' : 'The valve shuts and the flow dies away.');
+  };
+
   /* A door clicked in play. `to` sets a state directly (the menu); without it
      the door steps on. Opening one is a noise, the same as under the door tool:
      anything hidden within earshot comes up on the scope as a ping. */
@@ -3110,6 +3245,8 @@ export default function BattleMap({
       if (m.markers[k] && m.markers[k].type === 'stairs') { takeStairs(pos); return; }
       // A drop shaft is jumped down; its foot only says there is no way back.
       if (m.markers[k] && m.markers[k].type === 'drop') { takeDrop(pos); return; }
+      // An exit point is left by.
+      if (m.markers[k] && m.markers[k].type === 'exit') { takeExit(pos); return; }
       // A lever is pulled: its gate goes up, or down again. Heard as a door.
       if (m.markers[k] && m.markers[k].type === 'lever') {
         const r = pullLever(m, pos);
@@ -3124,6 +3261,10 @@ export default function BattleMap({
         patch({ markers: { ...m.markers, [k]: { ...m.markers[k], on: m.markers[k].on === false } } });
         return;
       }
+      // A control panel opens its doors, or shuts them; a jammer holds one.
+      if (m.markers[k] && m.markers[k].type === 'control') { operatePanel(pos, 'toggle'); return; }
+      // A valve lets its hazard through, or shuts it off.
+      if (m.markers[k] && m.markers[k].type === 'valve') { operateValve(pos); return; }
       // A turret is switched off and on, as a terminal is got into.
       const tur = turretAt(m, pos);
       if (tur) { patch(setTurret(m, pos, { state: tur.state === 'active' ? 'off' : 'active' })); return; }
@@ -3157,6 +3298,9 @@ export default function BattleMap({
       // A vent joins the end that is waiting for one; see placeVent.
       else if (markerType === 'vent') { patch(placeVent(m, pos, markerTypeById('vent').name)); return; }
       else if (markerType === 'teleport') { patch(placeVent(m, pos, 'Teleport pad', 'teleport')); return; }
+      // A panel takes the doors of its room; a valve the hazard nearest it.
+      else if (markerType === 'control') markers[k] = { type: 'control', label: 'Door control', doors: doorsOfRoom(m, pos) };
+      else if (markerType === 'valve') markers[k] = { type: 'valve', label: 'Valve', ...(nearestHazard(m, pos) || { hazard: null, cells: [] }), on: true };
       else if (markerType === 'turret') {
         markers[k] = { type: 'turret', label: markerTypeById('turret').name, facing: turretFacing };
       } else if (markerType === 'lever') {
@@ -4425,6 +4569,7 @@ export default function BattleMap({
           hidden: doorHidden(door), gm: gmEyes, hatchImg: hatchTok && hatchTok.img,
           seed: cx * 7919 + cy * 104729 + 1
         });
+        if (door.jammer) drawJammer(ctx, cx * px, cy * px, px);
       });
 
       /* 5b. LIGHT. Each lamp's glow, in its own colour, filling only what
@@ -4496,6 +4641,14 @@ export default function BattleMap({
         if (mk.type === 'stairs') { withContactShadow(ctx, px, z, () => drawStairs(ctx, cx * px, cy * px, px, mk)); return; }
         if (mk.type === 'drop') { drawDrop(ctx, cx * px, cy * px, px, mk, cx, cy); return; }
         if (mk.type === 'teleport') { drawTeleport(ctx, cx * px, cy * px, px, mk); return; }
+        if (mk.type === 'control') {
+          const ds = (mk.doors || []).map((dk) => m.doors[dk]).filter((d) => d && WORKED_KINDS.includes(d.kind));
+          const mood = !ds.length ? 'none' : ds.some((d) => d.state === 'open') ? 'open' : ds.every((d) => d.state === 'jammed') ? 'locked' : 'shut';
+          withContactShadow(ctx, px, z, () => drawControl(ctx, cx * px, cy * px, px, mood));
+          return;
+        }
+        if (mk.type === 'valve') { withContactShadow(ctx, px, z, () => drawValve(ctx, cx * px, cy * px, px, mk.on !== false)); return; }
+        if (mk.type === 'exit') { drawExit(ctx, cx * px, cy * px, px); return; }
         if (mk.type === 'entry') { drawEntry(ctx, cx * px, cy * px, px, mk, Boolean(m.start && m.start.x === cx && m.start.y === cy)); return; }
         if (mk.type === 'cogitator') {
           withContactShadow(ctx, px, z, () => drawTerminal(ctx, cx * px, cy * px, px, mk.state, tokenAt('cover', 'machinery', null, cx, cy)));
@@ -7007,6 +7160,64 @@ export default function BattleMap({
         ]);
       }
     }
+    if (mkHere && mkHere.type === 'exit') {
+      const others = (decks.length ? decks : (library && library.decks) || [])
+        .filter((d) => d.id !== (library && library.currentDeckId) && d.id !== m.deck);
+      add('h-exit', 'It leads', [
+        radio('ex-none', 'Off the deck', !mkHere.to, () => patch({ markers: { ...m.markers, [hereKey]: { ...mkHere, to: null } } })),
+        ...others.slice(0, 30).map((d) => radio('ex-' + d.id, `To ${d.name || 'Untitled deck'}`, mkHere.to === d.id,
+          () => patch({ markers: { ...m.markers, [hereKey]: { ...mkHere, to: d.id } } })))
+      ]);
+      add('h-exit-go', 'Go', [radio('ex-go', 'The party leaves here', false, () => takeExit(hereCell))]);
+    }
+    if (mkHere && mkHere.type === 'control') {
+      add('h-ctl', 'This panel', CONTROL_ACTS.map((a) => radio('ctl-' + a.id, a.name, false, () => operatePanel(hereCell, a.id))));
+      // Every door on the deck it could work, one line a run, by where it is.
+      const runs = [];
+      const seenRun = new Set();
+      for (const [dk, d] of Object.entries(m.doors)) {
+        if (!WORKED_KINDS.includes(d.kind) || seenRun.has(dk)) continue;
+        const [dx, dy] = dk.split(',').map(Number);
+        const run = [dk];
+        for (let i = 0; i < run.length; i++) {
+          const [rx, ry] = run[i].split(',').map(Number);
+          for (const [ox, oy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+            const nk = cellKey(rx + ox, ry + oy);
+            if (m.doors[nk] && !run.includes(nk)) run.push(nk);
+          }
+        }
+        run.forEach((r) => seenRun.add(r));
+        runs.push({ k: run.slice().sort()[0], run, label: `${doorKindById(d.kind).name} at ${dx}, ${dy}` });
+      }
+      const wired = new Set(mkHere.doors || []);
+      const has = (r) => r.run.some((k) => wired.has(k));
+      add('h-ctl-doors', 'Wired to', [
+        radio('ctl-room', 'The doors of this room', false,
+          () => patch({ markers: { ...m.markers, [hereKey]: { ...mkHere, doors: doorsOfRoom(m, hereCell) } } })),
+        ...runs.slice(0, 20).map((r) => radio('ctl-d' + r.k, r.label, has(r), () => {
+          const next = has(r) ? (mkHere.doors || []).filter((k) => !r.run.includes(k)) : [...(mkHere.doors || []), r.k];
+          patch({ markers: { ...m.markers, [hereKey]: { ...mkHere, doors: next.slice(0, 24) } } });
+        }))
+      ]);
+    }
+    if (mkHere && mkHere.type === 'valve') {
+      add('h-valve', 'This valve', [
+        radio('vl-open', 'Open: the hazard flows', mkHere.on !== false, () => { const r = turnValve(m, hereCell, true); if (r) patch(r.patch); }),
+        radio('vl-shut', 'Shut: the hazard stops', mkHere.on === false, () => { const r = turnValve(m, hereCell, false); if (r) patch(r.patch); }),
+        radio('vl-link', 'Link it to the hazard nearest it', false, () => {
+          const near = nearestHazard(m, hereCell);
+          if (!near) { tell('Valve', 'There is no hazard on the deck to link it to. Lay one first (fire, gas, radiation).'); return; }
+          patch({ markers: { ...m.markers, [hereKey]: { ...mkHere, ...near, on: true } } });
+        })
+      ]);
+    }
+    if (m.doors[hereKey] && !['breach', 'window'].includes(m.doors[hereKey].kind)) {
+      const jammed = Boolean(m.doors[hereKey].jammer);
+      add('h-jammer', 'Jammer', [radio('jm', jammed ? 'Take the jammer off' : 'Plant a jammer (holds it shut)', jammed, () => {
+        const p2 = setJammer(m, hereCell, !jammed);
+        if (p2) patch(p2);
+      })]);
+    }
     if (mkHere && mkHere.type === 'lever') {
       // Which gate it works: every gate on the deck, by where it is.
       const gates = Object.entries(m.doors).filter(([, d]) => d.kind === 'gate').map(([gk]) => gk);
@@ -8747,6 +8958,18 @@ export default function BattleMap({
               A way to another deck. Right-click it to choose the deck it leads to and whether it goes up or down,
               and lay a matching one on that deck leading back: the party comes out at it. In play a click takes
               them, and the deck left behind is kept as it stands for when they return.
+            </span>
+          )}
+          {markerType === 'control' && (
+            <span className="rt-bm-hint">
+              A door control panel works the doors of the room it is laid in; right-click it to wire others. In play a
+              click opens them or shuts them; the menu also locks them. A door with a jammer on it holds.
+            </span>
+          )}
+          {markerType === 'valve' && (
+            <span className="rt-bm-hint">
+              A valve takes the hazard nearest it (lay the fire or gas first). In play a click shuts it off, and again
+              lets it back through. Right-click a door to plant a jammer on it.
             </span>
           )}
           {markerType === 'teleport' && (

@@ -575,6 +575,13 @@ export function readDoor(v) {
   // a doorway on a grid line (a map from another program; see uvtt.js). A
   // door without one fills its square, as every door drawn here does.
   if (DOOR_EDGES.includes(v.edge)) d.edge = v.edge;
+  // A JAMMER: a maglock clamp the party (or the enemy) has planted on it. It
+  // holds the door shut against hands and control panels alike until it is
+  // taken off (controls.js).
+  if (v.jammer === true && d.kind !== 'breach' && d.kind !== 'window') {
+    d.jammer = true;
+    if (d.state === 'open') d.state = 'closed';
+  }
   return d;
 }
 export const DOOR_EDGES = ['n', 'e', 's', 'w'];
@@ -841,6 +848,16 @@ export const MARKER_TYPES = [
   { id: 'drop', name: 'Drop shaft (one way down)', colour: '#a1887f' },
   // Works a barred gate: `gate` names the gate's square. See pullLever.
   { id: 'lever', name: 'Lever (works a gate)', colour: '#b0bec5' },
+  // A control panel: opens, shuts or locks a set of doors (`doors`, their
+  // squares). See controls.js.
+  { id: 'control', name: 'Door control panel', colour: '#80cbc4' },
+  // A valve: turns a hazard zone off and on (`hazard`, `cells`, `on`). See
+  // controls.js.
+  { id: 'valve', name: 'Valve (works a hazard)', colour: '#9ccc65' },
+  // Where the party leaves the deck: an escape pod, the boat that brought
+  // them, the extraction point. `to` names a deck it leads to, or none: then
+  // the party is simply off the deck. See exitOut.
+  { id: 'exit', name: 'Exit point (the way off the deck)', colour: '#66bb6a' },
   // A way aboard on the deck's outer edge: `way` is airlock, breach or hatch,
   // `face` the side the hull is on. The GM picks one and the start flag
   // follows it. See deckentries.js.
@@ -1122,9 +1139,20 @@ export function readMap(m) {
       }
       if (rec.type === 'vent' || rec.type === 'teleport') rec.pair = typeof v.pair === 'string' && v.pair ? v.pair.slice(0, 24) : null;
       if (rec.type === 'lever') rec.gate = typeof v.gate === 'string' && parseKey(v.gate) ? v.gate : null;
+      if (rec.type === 'control') {
+        rec.doors = [...new Set((Array.isArray(v.doors) ? v.doors : []).filter((d) => typeof d === 'string' && parseKey(d)))].slice(0, 24);
+      }
+      if (rec.type === 'valve') {
+        rec.hazard = HAZARD_TYPES.some((h) => h.id === v.hazard) ? v.hazard : null;
+        rec.cells = [...new Set((Array.isArray(v.cells) ? v.cells : []).filter((c) => typeof c === 'string' && parseKey(c)))].slice(0, 400);
+        rec.on = v.on !== false;
+      }
       if (rec.type === 'stairs') {
         rec.to = typeof v.to === 'string' && /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(v.to) ? v.to : null;
         rec.dir = v.dir === 'up' ? 'up' : 'down';
+      }
+      if (rec.type === 'exit') {
+        rec.to = typeof v.to === 'string' && /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(v.to) ? v.to : null;
       }
       if (rec.type === 'entry') {
         rec.way = ['airlock', 'breach', 'hatch'].includes(v.way) ? v.way : 'airlock';
@@ -1940,6 +1968,15 @@ export function stairsOut(map, pos) {
   return mk && mk.type === 'stairs' && mk.to ? mk.to : null;
 }
 
+/* A square's exit point: { to } (the deck it leads to, or null for off the
+   deck altogether), or null when there is none. */
+export function exitOut(map, pos) {
+  const m = readMap(map);
+  if (!pos) return null;
+  const mk = m.markers[cellKey(pos.x, pos.y)];
+  return mk && mk.type === 'exit' ? { to: mk.to || null } : null;
+}
+
 /* The deck a square's drop shaft drops to, or null: only from its top. */
 export function dropOut(map, pos) {
   const m = readMap(map);
@@ -2178,6 +2215,8 @@ export function playDoor(map, pos, to = null) {
   // A BREACH POINT is blown, once: it opens and never shuts or jams again.
   // Asked to shut a blown one, nothing happens.
   if (door.kind === 'breach' && door.state === 'open') return {};
+  // A door with a jammer on it stays shut: the jammer comes off first.
+  if (door.jammer) return {};
   const state = door.kind === 'breach' ? 'open'
     : to && DOOR_STATES.includes(to) ? to : toggledDoorState(door.state);
   if (state === door.state) return {};

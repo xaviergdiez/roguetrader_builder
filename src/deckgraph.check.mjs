@@ -1,7 +1,7 @@
 // Self-check for the deck as a graph. Run: node src/deckgraph.check.mjs
 import assert from 'node:assert/strict';
 import { deckGraph, deckStructure, describeStructure, roomLike, hopsFrom } from './deckgraph.js';
-import { readMap, cellKey, playDoor, doorPassable, placeVent, ventPartner, crawlThrough } from './battlemap.js';
+import { readMap, cellKey, playDoor, doorPassable, placeVent, ventPartner, crawlThrough, exitOut } from './battlemap.js';
 
 /* Decks drawn square by square: rooms are boxes, corridors runs a square wide,
    a door on the square where a corridor meets a room. */
@@ -166,6 +166,16 @@ assert.equal(describeStructure(deckStructure({})), 'Nothing drawn yet.');
   // The two rooms are joined twice now: by force (the breach) and by the pads.
   const g = deckGraph(t);
   assert.deepEqual(g.ways.map((w) => w.via).sort(), ['breach', 'teleport']);
+}
+
+/* ------------------------------ exit points ------------------------------ */
+{
+  const e = readMap({ cols: 16, rows: 8, ...chain, markers: { '2,2': { type: 'exit', to: 'ship-deck' }, '11,2': { type: 'exit', to: '../bad' } } });
+  assert.deepEqual(exitOut(e, { x: 2, y: 2 }), { to: 'ship-deck' });
+  assert.deepEqual(exitOut(e, { x: 11, y: 2 }), { to: null }, 'a bad deck id is off the deck');
+  assert.equal(exitOut(e, { x: 3, y: 3 }), null);
+  const ex = deckGraph(e).exits.filter((x) => x.exit);
+  assert.equal(ex.length, 2);
 }
 
 console.log('deckgraph.check: ok');

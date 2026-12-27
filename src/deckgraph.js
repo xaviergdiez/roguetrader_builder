@@ -113,6 +113,8 @@ export function deckGraph(map) {
       pads.get(v.pair).push(k);
     } else if (v.type === 'stairs') {
       exits.push({ place: placeOf.get(k), at: k, to: v.to || null });
+    } else if (v.type === 'exit') {
+      exits.push({ place: placeOf.get(k), at: k, to: v.to || null, exit: true });
     } else if (v.type === 'entry') {
       entries.push({ place: placeOf.get(k), at: k, way: v.way || 'airlock' });
     } else if (v.type === 'drop' && v.end !== 'foot') {

@@ -4238,6 +4238,11 @@ export default function RogueTraderBuilder({ me, cloud }) {
     view: mapView,
     liveOccupied: Boolean(liveMapRaw) && Object.keys(liveMap.floor || {}).length > 0,
     error: deckErr || groundErr,
+    // A saved deck's map, read but not opened: for joining it onto another.
+    fetch: async (id) => {
+      const full = await fetchDeck(id);
+      return full && full.map ? full.map : null;
+    },
     // To draw on: the deck is opened on the Build tab's side of the map.
     open: async (id) => {
       const full = await openDeck(id);

@@ -80,6 +80,7 @@ import { generateDeck, growDeck as buildAroundDeck, newSeed, DECK_STYLES, styleB
 import { deckStructure, describeStructure } from './deckgraph.js';
 import { placePaths, describePaths, PATH_LEVELS } from './deckpaths.js';
 import { placeEntries, entriesOn, entryInUse, entryWayById, ENTRY_WAYS } from './deckentries.js';
+import { joinDecks, JOIN_SIDES } from './deckjoin.js';
 import { doorsOfRoom, controlDoors, workControl, setJammer, nearestHazard, turnValve, CONTROL_ACTS, WORKED_KINDS } from './controls.js';
 import {
   spriteRole, spriteTurn, SPRITE_SLOTS, cellRect, keyBlack, tokenDirFor
@@ -1756,6 +1757,10 @@ export default function BattleMap({
      maintenance hatch on the deck's outer edge. The GM picks one at the
      table and the start flag follows. On by default. */
   const [genEntries, setGenEntries] = useState(true);
+  // Joining a saved deck onto this one (deckjoin.js): which, which side, gap.
+  const [joinId, setJoinId] = useState('');
+  const [joinSide, setJoinSide] = useState('right');
+  const [joinGap, setJoinGap] = useState(0);
   /* The GM's own quests, kept in this browser, and the one being written:
      picking a saved one copies it here to change; Save writes it back. */
   const [myQuests, setMyQuests] = useState(() => {
@@ -6219,6 +6224,21 @@ export default function BattleMap({
     setDeckMsg(`Added ${n} way${n === 1 ? '' : 's'} round${hid ? ', one behind a secret door' : ''} (seed ${x.seed}):`
       + ` ${x.before.loops} loop${x.before.loops === 1 ? '' : 's'} before, ${x.after.loops} now. Undo takes ${n === 1 ? 'it' : 'them'} back.`);
   };
+  /* JOIN A SAVED DECK onto this one (deckjoin.js): laid beside it or below
+     it, everything on it moved across, as one deck. One undoable step. */
+  const joinIt = async () => {
+    const list = decks.length ? decks : (library && library.decks) || [];
+    const other = list.find((d) => d.id === joinId);
+    if (!other) { setDeckMsg('Pick a saved deck to join on.'); return; }
+    const map = other.map || (library && library.fetch ? await library.fetch(other.id) : null);
+    if (!map) { setDeckMsg('That deck could not be read. Open the library and try again.'); return; }
+    const joined = joinDecks(m, map, { side: joinSide, gap: joinGap });
+    if (!joined) { setDeckMsg(`Together they would be over ${500} squares on a side, which is as big as a deck can be.`); return; }
+    patch(joined);
+    setDeckMsg(`${other.name || 'The deck'} is joined on ${joinSide === 'below' ? 'below' : 'beside'} this one: ${joined.cols} \u00d7 ${joined.rows} squares, one deck.`
+      + ' Its doors, markers, triggers and areas came with it. Undo takes it back off.');
+  };
+
   /* ADD WAYS IN to the deck on the map, however it was made: whichever of
      the airlock, the breach and the hatch it lacks, on its outer edge. The
      start flag goes to the airlock only when there is none set. */
@@ -8316,6 +8336,27 @@ export default function BattleMap({
               Generate deck
             </button>
           </div>
+          {(decks.length || (library && library.decks && library.decks.length)) ? (
+            <div className="rt-bm-bar">
+              <label className="rt-bm-num" title="Lay a saved deck beside this one or below it, as one deck: two sections of a ship, or two boards.">
+                <span>Join</span>
+                <select aria-label="Deck to join" value={joinId} onChange={(e) => setJoinId(e.target.value)}>
+                  <option value="">a saved deck\u2026</option>
+                  {(decks.length ? decks : library.decks).filter((d) => d.id !== (library && library.currentDeckId))
+                    .slice(0, 60).map((d) => <option key={d.id} value={d.id}>{d.name || 'Untitled deck'}</option>)}
+                </select>
+              </label>
+              <select aria-label="Join side" value={joinSide} onChange={(e) => setJoinSide(e.target.value)}>
+                {JOIN_SIDES.map((sd) => <option key={sd.id} value={sd.id}>{sd.name}</option>)}
+              </select>
+              <label className="rt-bm-num" title="Empty squares between the two decks">
+                <span>gap</span>
+                <input type="number" min="0" max="20" value={joinGap} style={{ width: 52 }}
+                  onChange={(e) => setJoinGap(Math.max(0, Math.min(20, Number(e.target.value) || 0)))} />
+              </label>
+              <button type="button" className="rt-btn ghost" onClick={joinIt} disabled={!joinId}>Join it on</button>
+            </div>
+          ) : null}
           {Object.keys(m.floor).length > 0 && (
             <div className="rt-bm-bar">
               <span className="rt-bm-hint" style={{ margin: 0 }} title="Fog regions, loops round them (hidden: only through a secret door or a crawlway), places with one way in, places the deck falls apart without, and how far the farthest is from the start.">

@@ -394,6 +394,10 @@ export const EMPTY_MAP = {
      'organic' as worn rock. Drawing only: every rule stays on the squares. */
   outline: 'square',
   markers: {},          // { 'x,y': { type, label } } — scenery
+  // Who designed the layout, drawn in the corner of the deck wherever it is
+  // shown: a licence's attribution (Squad Games' maps are CC BY 4.0 and ask
+  // for it in every use) or the GM's own byline. Plain text, one line.
+  credit: '',
   // Fog of war. `explored` is what the party has seen; `fog` is whether the
   // map is drawn with it. The two are separate so turning fog off to check
   // something does not throw away what was explored.
@@ -537,7 +541,14 @@ export const DOOR_KINDS = [
   /* A secret door is a wall to the table until somebody finds it. The first
      click in play finds it; from then on it opens and shuts like any door. */
   { id: 'secret', name: 'Secret door', ap: 8, hidden: true,
-    note: 'A wall on the players\u2019 screen until it is found. Found, it opens like any door.' }
+    note: 'A wall on the players\u2019 screen until it is found. Found, it opens like any door.' },
+  /* A BREACH POINT: a weak stretch of wall, cut and charged. Shut, it is a
+     wall like any other; blown (open), it is a hole for good, and it never
+     shuts again (see playDoor). Everyone can see where one is: it is the
+     blowing that costs. Kill Team's Gallowdark breach points, and a boarding
+     party's way through a bulkhead that will not open. */
+  { id: 'breach', name: 'Breach point', ap: 20, oneWay: true,
+    note: 'A wall until it is blown (a melta charge, or a Demolition Test); then open for good. Anyone right beside it on the far side takes the blast.' }
 ];
 /* What a door lets through, by kind as well as state. Sight goes through any
    open door, a viewport's included (doorBlocks). These are the rest. */
@@ -818,6 +829,9 @@ export const MARKER_TYPES = [
   { id: 'shrine', name: 'Shrine (sanctified ground)', colour: '#f1c40f' },
   // One end of a crawlway. Two vents share a `pair` and lead to each other.
   { id: 'vent', name: 'Vent / crawlway', colour: '#95a5a6' },
+  // A teleport pad: paired as vents are, and gone through at once. Kill
+  // Team's Gallowdark+ pads; a ship's teleportarium, or a xenos gate.
+  { id: 'teleport', name: 'Teleport pad (pair)', colour: '#4fd6e6' },
   // A point light: it lights what it can see out to its reach, walls and
   // shut doors casting shadows. See LAMP_* and lampLight.
   { id: 'lamp', name: 'Lamp (point light)', colour: '#ffd59a' },
@@ -1110,7 +1124,7 @@ export function readMap(m) {
         const r = Number(v.rangeM);
         rec.rangeM = Number.isFinite(r) && r > 0 ? Math.min(1000, Math.round(r)) : TURRET_WEAPON.rangeM;
       }
-      if (rec.type === 'vent') rec.pair = typeof v.pair === 'string' && v.pair ? v.pair.slice(0, 24) : null;
+      if (rec.type === 'vent' || rec.type === 'teleport') rec.pair = typeof v.pair === 'string' && v.pair ? v.pair.slice(0, 24) : null;
       if (rec.type === 'lever') rec.gate = typeof v.gate === 'string' && parseKey(v.gate) ? v.gate : null;
       if (rec.type === 'stairs') {
         rec.to = typeof v.to === 'string' && /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(v.to) ? v.to : null;
@@ -1193,6 +1207,7 @@ export function readMap(m) {
     motion: src.motion !== false,
     triggers: readTriggers(src.triggers),
     areas: readAreas(src.areas),
+    credit: typeof src.credit === 'string' ? src.credit.replace(/\s+/g, ' ').trim().slice(0, 160) : '',
     props: readProps(src.props, int(src.cols, EMPTY_MAP.cols, MIN_GRID, MAX_GRID), int(src.rows, EMPTY_MAP.rows, MIN_GRID, MAX_GRID)),
     sketch: readSketch(src.sketch),
     quest: readQuest(src.quest),
@@ -1856,37 +1871,40 @@ export function sanctified(map) {
 
    Placing a vent links it to the end that is waiting for one, if there is
    one; otherwise it waits. */
-const ventEnds = (m) => {
+// Vents pair with vents and teleport pads with pads, never across.
+export const PAIRED_MARKERS = ['vent', 'teleport'];
+const ventEnds = (m, type = 'vent') => {
   const byPair = new Map();
   for (const [k, v] of Object.entries(m.markers)) {
-    if (v.type !== 'vent' || !v.pair) continue;
+    if (v.type !== type || !v.pair) continue;
     if (!byPair.has(v.pair)) byPair.set(v.pair, []);
     byPair.get(v.pair).push(k);
   }
   return byPair;
 };
 
-export function placeVent(map, pos, label = '') {
+export function placeVent(map, pos, label = '', type = 'vent') {
   const m = readMap(map);
   if (!pos) return null;
   const k = cellKey(pos.x, pos.y);
-  const ends = ventEnds(m);
-  // The waiting end: a vent with no pair, or a pair whose other end is gone.
+  const ends = ventEnds(m, type);
+  // The waiting end: one with no pair, or a pair whose other end is gone.
   let waiting = null;
   for (const [vk, v] of Object.entries(m.markers)) {
-    if (vk === k || v.type !== 'vent') continue;
+    if (vk === k || v.type !== type) continue;
     if (!v.pair || (ends.get(v.pair) || []).length < 2) { waiting = vk; break; }
   }
   const markers = { ...m.markers };
   if (!waiting) {
-    markers[k] = { type: 'vent', label, pair: null };
+    markers[k] = { type, label, pair: null };
     return { markers };
   }
+  const stem = type === 'vent' ? 'd' : 't';
   let n = 1;
-  while (ends.has('d' + n)) n++;
-  const pair = 'd' + n;
+  while (ends.has(stem + n)) n++;
+  const pair = stem + n;
   markers[waiting] = { ...markers[waiting], pair };
-  markers[k] = { type: 'vent', label, pair };
+  markers[k] = { type, label, pair };
   return { markers };
 }
 
@@ -1895,8 +1913,8 @@ export function ventPartner(map, pos) {
   if (!pos) return null;
   const k = cellKey(pos.x, pos.y);
   const v = m.markers[k];
-  if (!v || v.type !== 'vent' || !v.pair) return null;
-  const other = (ventEnds(m).get(v.pair) || []).find((o) => o !== k);
+  if (!v || !PAIRED_MARKERS.includes(v.type) || !v.pair) return null;
+  const other = (ventEnds(m, v.type).get(v.pair) || []).find((o) => o !== k);
   return other ? parseKey(other) : null;
 }
 
@@ -2162,11 +2180,30 @@ export function playDoor(map, pos, to = null) {
      found yet finds it and leaves it shut: the table sees a door appear in
      the wall, and the next click opens it. Opening it by name finds it too. */
   if (doorHidden(door) && !to) return { doors: { ...m.doors, [k]: { ...door, found: true } } };
-  const state = to && DOOR_STATES.includes(to) ? to : toggledDoorState(door.state);
+  // A BREACH POINT is blown, once: it opens and never shuts or jams again.
+  // Asked to shut a blown one, nothing happens.
+  if (door.kind === 'breach' && door.state === 'open') return {};
+  const state = door.kind === 'breach' ? 'open'
+    : to && DOOR_STATES.includes(to) ? to : toggledDoorState(door.state);
   if (state === door.state) return {};
   const next = { ...door, state };
   if (door.kind === 'secret' && state === 'open') next.found = true;
   const doors = { ...m.doors, [k]: next };
+  // A breach point is blown whole: every square of it beside this one goes.
+  if (door.kind === 'breach') {
+    const run = [k];
+    for (let i = 0; i < run.length; i++) {
+      const [x, y] = run[i].split(',').map(Number);
+      for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+        const nk = cellKey(x + dx, y + dy);
+        const nd = m.doors[nk];
+        if (nd && nd.kind === 'breach' && nd.state !== 'open' && !run.includes(nk)) {
+          run.push(nk);
+          doors[nk] = { ...nd, state: 'open' };
+        }
+      }
+    }
+  }
   const patch = { doors };
 
   /* SHUTTING A DOOR IS BACKTRACKING. What lies beyond it, counted from the

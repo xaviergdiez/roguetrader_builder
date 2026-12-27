@@ -84,12 +84,15 @@ export function deckGraph(map) {
     const kinds = run.map((d) => doors[d]);
     const view = kinds.some((d) => d.kind === 'window');
     const secret = kinds.some((d) => d.kind === 'secret' && !d.found);
+    // A breach point not yet blown is a way only by force: hidden, as a
+    // secret door is, from a party that will not blow it.
+    const forced = kinds.some((d) => d.kind === 'breach' && d.state !== 'open');
     const ts = [...touch].filter((t) => t != null).sort((a, b) => a - b);
     for (let i = 0; i < ts.length; i++) {
       for (let j = i + 1; j < ts.length; j++) {
         const e = { a: ts[i], b: ts[j], at: run.slice() };
         if (view) views.push(e);
-        else ways.push({ ...e, via: secret ? 'secret' : 'door' });
+        else ways.push({ ...e, via: secret ? 'secret' : forced ? 'breach' : 'door' });
       }
     }
   }
@@ -97,6 +100,7 @@ export function deckGraph(map) {
   // Crawlways and stairs, from the markers.
   const markers = m.markers || {};
   const vents = new Map();
+  const pads = new Map();
   const exits = [];
   const entries = [];
   for (const [k, v] of Object.entries(markers)) {
@@ -104,6 +108,9 @@ export function deckGraph(map) {
     if (v.type === 'vent' && v.pair) {
       if (!vents.has(v.pair)) vents.set(v.pair, []);
       vents.get(v.pair).push(k);
+    } else if (v.type === 'teleport' && v.pair) {
+      if (!pads.has(v.pair)) pads.set(v.pair, []);
+      pads.get(v.pair).push(k);
     } else if (v.type === 'stairs') {
       exits.push({ place: placeOf.get(k), at: k, to: v.to || null });
     } else if (v.type === 'entry') {
@@ -113,10 +120,12 @@ export function deckGraph(map) {
       exits.push({ place: placeOf.get(k), at: k, to: v.to || null, oneWay: true });
     }
   }
-  for (const ends of vents.values()) {
-    if (ends.length !== 2) continue;
-    const a = placeOf.get(ends[0]), b = placeOf.get(ends[1]);
-    if (a !== b) ways.push({ a: Math.min(a, b), b: Math.max(a, b), via: 'vent', at: ends.slice() });
+  for (const [list, via] of [[vents, 'vent'], [pads, 'teleport']]) {
+    for (const ends of list.values()) {
+      if (ends.length !== 2) continue;
+      const a = placeOf.get(ends[0]), b = placeOf.get(ends[1]);
+      if (a !== b) ways.push({ a: Math.min(a, b), b: Math.max(a, b), via, at: ends.slice() });
+    }
   }
   return { places, placeOf, ways, views, exits, entries };
 }
@@ -250,7 +259,7 @@ export function deckStructure(map, { from } = {}) {
   const empty = { places: 0, loops: 0, hiddenLoops: 0, deadEnds: 0, chokepoints: 0, farthest: null, cutOff: 0, graph: g };
   if (!n) return empty;
   const all = adjacency(n, g.ways);
-  const open = adjacency(n, g.ways.filter((w) => w.via === 'door'));
+  const open = adjacency(n, g.ways.filter((w) => w.via === 'door' || w.via === 'teleport'));
   const isRoom = g.places.map(roomLike);
   const loops = loopCount(all, isRoom);
   const startAt = from || m.start;

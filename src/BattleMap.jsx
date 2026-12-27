@@ -80,6 +80,7 @@ import { generateDeck, growDeck as buildAroundDeck, newSeed, DECK_STYLES, styleB
 import { deckStructure, describeStructure } from './deckgraph.js';
 import { placePaths, describePaths, PATH_LEVELS } from './deckpaths.js';
 import { placeEntries, entriesOn, entryInUse, entryWayById, ENTRY_WAYS } from './deckentries.js';
+import { GALLOWDARK_LAYOUTS, GALLOWDARK_CREDIT, gallowdarkDeck, gallowdarkName } from './gallowdark.js';
 import {
   spriteRole, spriteTurn, SPRITE_SLOTS, cellRect, keyBlack, tokenDirFor
 } from './spritesheet.js';
@@ -146,7 +147,7 @@ const PLAY_TOOLS = ['fog', 'start', 'contact', 'noise', 'light', 'trigger', 'are
 
 /* Markers that are part of the deck rather than laid on it mid-session: a
    click in play WORKS them (or leaves them be), it never lifts them. */
-const FIXTURES = new Set(['cogitator', 'turret', 'shrine', 'vent', 'lamp', 'stairs', 'drop', 'lever', 'entry']);
+const FIXTURES = new Set(['cogitator', 'turret', 'shrine', 'vent', 'teleport', 'lamp', 'stairs', 'drop', 'lever', 'entry']);
 // The colours a lamp can be given from the menu.
 const LAMP_COLOURS = [['#ffd59a', 'Lamp-warm'], ['#f4f1e8', 'White'], ['#ff5a3c', 'Red (alarm)'], ['#7ee08a', 'Green'], ['#7fb8ff', 'Blue']];
 const FACINGS = ['North', 'North-east', 'East', 'South-east', 'South', 'South-west', 'West', 'North-west'];
@@ -788,6 +789,26 @@ function drawEntry(ctx, x0, y0, px, mk, inUse) {
     ctx.stroke();
     ctx.restore();
   }
+}
+
+/* A teleport pad: a slate disc ringed in cyan, a T on it. With no partner
+   yet its ring is dashed. */
+function drawTeleport(ctx, x0, y0, px, mk) {
+  const mx = x0 + px / 2, my = y0 + px / 2, r = px * 0.42;
+  ctx.save();
+  ctx.fillStyle = '#2a3036';
+  ctx.beginPath(); ctx.arc(mx, my, r, 0, Math.PI * 2); ctx.fill();
+  ctx.strokeStyle = '#4fd6e6';
+  ctx.lineWidth = Math.max(1.5, px * 0.06);
+  if (!mk.pair) ctx.setLineDash([px * 0.08, px * 0.06]);
+  ctx.beginPath(); ctx.arc(mx, my, r * 0.86, 0, Math.PI * 2); ctx.stroke();
+  ctx.setLineDash([]);
+  ctx.fillStyle = '#e8f6f8';
+  ctx.font = `800 ${Math.round(px * 0.42)}px system-ui, sans-serif`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('T', mx, my + px * 0.02);
+  ctx.restore();
 }
 
 /* How dark the deck's own light is drawn, when the GM asks for it to be
@@ -1658,6 +1679,8 @@ export default function BattleMap({
      maintenance hatch on the deck's outer edge. The GM picks one at the
      table and the start flag follows. On by default. */
   const [genEntries, setGenEntries] = useState(true);
+  // Which of Squad Games' Gallowdark boards to lay (gallowdark.js).
+  const [gdLayout, setGdLayout] = useState(1);
   /* The GM's own quests, kept in this browser, and the one being written:
      picking a saved one copies it here to change; Save writes it back. */
   const [myQuests, setMyQuests] = useState(() => {
@@ -2777,7 +2800,20 @@ export default function BattleMap({
   /* A door clicked in play. `to` sets a state directly (the menu); without it
      the door steps on. Opening one is a noise, the same as under the door tool:
      anything hidden within earshot comes up on the scope as a ping. */
-  const clickDoor = (pos, to = null) => {
+  const clickDoor = async (pos, to = null) => {
+    const here = m.doors[cellKey(pos.x, pos.y)];
+    if (here && here.kind === 'breach' && here.state !== 'open') {
+      if (!await confirmInMap({
+        title: 'Blow the breach point?',
+        body: 'It opens for good: a breach point never shuts again. Anyone right beside it on the far side takes'
+          + ' the blast (in Kill Team, a D6 each: on 4+, damage of half the roll and -1 APL). Everything within'
+          + ' earshot hears it. Undo (Cmd/Ctrl+Z) takes it back.',
+        yes: 'Blow it'
+      })) return;
+      const p = playDoor(m, pos, 'open');
+      if (p && p.doors) patch({ ...p, contacts: noisePing(m, pos, 'explosion') });
+      return;
+    }
     const p = playDoor(m, pos, to);
     if (!p || !p.doors) return;
     const opened = p.doors[cellKey(pos.x, pos.y)].state === 'open';
@@ -3094,8 +3130,9 @@ export default function BattleMap({
       // A turret is switched off and on, as a terminal is got into.
       const tur = turretAt(m, pos);
       if (tur) { patch(setTurret(m, pos, { state: tur.state === 'active' ? 'off' : 'active' })); return; }
-      // A vent with a far end is gone through: the party comes out there.
-      if (m.markers[k] && m.markers[k].type === 'vent') {
+      // A vent or a teleport pad with a far end is gone through: the party
+      // comes out there.
+      if (m.markers[k] && (m.markers[k].type === 'vent' || m.markers[k].type === 'teleport')) {
         const crawl = crawlThrough(m, pos);
         if (crawl) { patch(crawl); return; }
       }
@@ -3122,6 +3159,7 @@ export default function BattleMap({
       if (markers[k]) delete markers[k];
       // A vent joins the end that is waiting for one; see placeVent.
       else if (markerType === 'vent') { patch(placeVent(m, pos, markerTypeById('vent').name)); return; }
+      else if (markerType === 'teleport') { patch(placeVent(m, pos, 'Teleport pad', 'teleport')); return; }
       else if (markerType === 'turret') {
         markers[k] = { type: 'turret', label: markerTypeById('turret').name, facing: turretFacing };
       } else if (markerType === 'lever') {
@@ -4460,6 +4498,7 @@ export default function BattleMap({
         if (mk.type === 'lamp') { drawLampFixture(ctx, cx * px, cy * px, px, mk); return; }
         if (mk.type === 'stairs') { withContactShadow(ctx, px, z, () => drawStairs(ctx, cx * px, cy * px, px, mk)); return; }
         if (mk.type === 'drop') { drawDrop(ctx, cx * px, cy * px, px, mk, cx, cy); return; }
+        if (mk.type === 'teleport') { drawTeleport(ctx, cx * px, cy * px, px, mk); return; }
         if (mk.type === 'entry') { drawEntry(ctx, cx * px, cy * px, px, mk, Boolean(m.start && m.start.x === cx && m.start.y === cy)); return; }
         if (mk.type === 'cogitator') {
           withContactShadow(ctx, px, z, () => drawTerminal(ctx, cx * px, cy * px, px, mk.state, tokenAt('cover', 'machinery', null, cx, cy)));
@@ -4670,6 +4709,24 @@ export default function BattleMap({
         }
         ctx.restore();
       }
+    }
+
+    // 6b2½. THE CREDIT (map.credit): who designed the layout, in the deck's
+    //       bottom-left corner on every view, the table's included. A
+    //       licence such as Squad Games' asks for it wherever the map is used.
+    if (m.credit) {
+      ctx.save();
+      const fs = Math.max(10, Math.round(px * 0.32));
+      ctx.font = `600 ${fs}px system-ui, sans-serif`;
+      ctx.textBaseline = 'bottom';
+      ctx.textAlign = 'left';
+      const tx = px * 0.3, ty = m.rows * px - px * 0.25;
+      const tw = ctx.measureText(m.credit).width;
+      ctx.fillStyle = 'rgba(4,6,10,0.72)';
+      ctx.fillRect(tx - 6, ty - fs * 1.3, tw + 12, fs * 1.45);
+      ctx.fillStyle = 'rgba(236,230,214,0.95)';
+      ctx.fillText(m.credit, tx, ty);
+      ctx.restore();
     }
 
     // 6b3. Named areas (areas.js): on the GM's screens all of them, on the
@@ -6030,6 +6087,31 @@ export default function BattleMap({
     setDeckMsg(`Added ${n} way${n === 1 ? '' : 's'} round${hid ? ', one behind a secret door' : ''} (seed ${x.seed}):`
       + ` ${x.before.loops} loop${x.before.loops === 1 ? '' : 's'} before, ${x.after.loops} now. Undo takes ${n === 1 ? 'it' : 'them'} back.`);
   };
+  /* A GALLOWDARK BOARD (gallowdark.js): one of Squad Games' thirteen, laid
+     as a deck in place of what is drawn. The ground and the grid's
+     calibration are kept; everything placed on the old deck goes, as when a
+     deck is generated. The board carries its credit, which the licence asks
+     to be shown wherever it is used. */
+  const layGallowdark = async () => {
+    const d = gallowdarkDeck(gdLayout);
+    if (!d) return;
+    if (Object.keys(m.floor).length && !await confirmInMap({
+      title: `Lay ${d.name}?`,
+      body: 'Squad Games\u2019 board takes the place of what is drawn here. The ground and the grid\u2019s'
+        + ' calibration are kept. Undo brings this deck back.',
+      yes: 'Lay it'
+    })) return;
+    const { name, ...deck } = d;
+    patch({
+      ...deck,
+      props: [], hazards: {}, contacts: {}, triggers: [], explored: {}, mapped: {}, light: {}, obscuring: {},
+      viewpoint: null, quest: null, outline: 'square'
+    });
+    setDeckMsg(`${name}: 28 \u00d7 24 squares, a tile of the board to every 4 \u00d7 4. Hatchways start shut;`
+      + ' breach points are walls until blown (click one in play); teleport pads lead to each other. The party'
+      + ` starts in drop zone A. ${GALLOWDARK_CREDIT}, under CC BY 4.0. Save it to the library to keep it.`);
+  };
+
   /* ADD WAYS IN to the deck on the map, however it was made: whichever of
      the airlock, the breach and the hatch it lacks, on its outer edge. The
      start flag goes to the airlock only when there is none set. */
@@ -6916,6 +6998,7 @@ export default function BattleMap({
           const markers = { ...m.markers };
           if (markers[hereKey] && markers[hereKey].type === t.id && !Number.isFinite(markers[hereKey].bonus)) delete markers[hereKey];
           else if (t.id === 'vent') { patch(placeVent({ ...m, markers }, hereCell, t.name)); return; }
+          else if (t.id === 'teleport') { patch(placeVent({ ...m, markers }, hereCell, 'Teleport pad', 'teleport')); return; }
           else markers[hereKey] = t.id === 'turret'
             ? { type: 'turret', label: t.name, facing: turretFacing }
             : { type: t.id, label: markerTypeById(t.id).name };
@@ -8068,6 +8151,16 @@ export default function BattleMap({
               Generate deck
             </button>
           </div>
+          <div className="rt-bm-bar">
+            <label className="rt-bm-num" title={`Kill Team Gallowdark boards from Squad Games' map pack: 1 to 8 plain, 9 to 13 Gallowdark+ with teleport pads and barrels. ${GALLOWDARK_CREDIT}.`}>
+              <span>Gallowdark</span>
+              <select aria-label="Gallowdark layout" value={gdLayout} onChange={(e) => setGdLayout(Number(e.target.value))}>
+                {GALLOWDARK_LAYOUTS.map((l) => <option key={l.n} value={l.n}>{gallowdarkName(l.n)}</option>)}
+              </select>
+            </label>
+            <button type="button" className="rt-btn ghost" onClick={layGallowdark}>Lay this board</button>
+            <span className="rt-bm-hint" style={{ margin: 0 }}>{GALLOWDARK_CREDIT}</span>
+          </div>
           {Object.keys(m.floor).length > 0 && (
             <div className="rt-bm-bar">
               <span className="rt-bm-hint" style={{ margin: 0 }} title="Fog regions, loops round them (hidden: only through a secret door or a crawlway), places with one way in, places the deck falls apart without, and how far the farthest is from the start.">
@@ -8710,6 +8803,12 @@ export default function BattleMap({
               A way to another deck. Right-click it to choose the deck it leads to and whether it goes up or down,
               and lay a matching one on that deck leading back: the party comes out at it. In play a click takes
               them, and the deck left behind is kept as it stands for when they return.
+            </span>
+          )}
+          {markerType === 'teleport' && (
+            <span className="rt-bm-hint">
+              Teleport pads come in pairs: lay one, then the other, and they lead to each other. In play a click on
+              one takes the party to its partner at once. Kill Team swaps whoever is already standing there.
             </span>
           )}
           {markerType === 'entry' && (

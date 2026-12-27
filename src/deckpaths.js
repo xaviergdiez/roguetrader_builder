@@ -62,7 +62,7 @@ const ORDINARY = new Set(['bulkhead', 'hatch', 'airlock']);
    and drops are left out on purpose: they are the second ways. */
 const blocks = (d) => Boolean(d) && (
   (d.kind === 'secret' && !d.found) || (d.kind === 'passage' && d.state !== 'open')
-  || d.kind === 'gate' || d.kind === 'window');
+  || (d.kind === 'breach' && d.state !== 'open') || d.kind === 'gate' || d.kind === 'window');
 
 function reach(m, floor, doors, from) {
   const out = new Set();

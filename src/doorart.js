@@ -524,7 +524,51 @@ function gateArt(ctx, o) {
   ctx.beginPath(); ctx.moveTo(-inner, 0); ctx.lineTo(inner, 0); ctx.stroke();
 }
 
+/* A BREACH POINT. Shut: the wall carried on through it, with the cut line of
+   the charges round it in hazard orange, for everyone to see. Blown: the wall
+   torn back to either side, its edges still hot, and the slag of it on the
+   deck. */
+const BREACH_CUT = '#ff8a50';
+function breachArt(ctx, o) {
+  const { S, D, state, look } = o;
+  const T = o.edge ? D * 0.65 : Math.max(6, S * 0.44);
+  if (state !== 'open') {
+    slab(ctx, -S / 2, -T / 2, S, T, look.wall);
+    ctx.save();
+    ctx.setLineDash([Math.max(2, S * 0.07), Math.max(2, S * 0.05)]);
+    ctx.strokeStyle = BREACH_CUT;
+    ctx.lineWidth = Math.max(1.5, S * 0.035);
+    ctx.strokeRect(-S / 2 + S * 0.08, -T / 2 + T * 0.18, S - S * 0.16, T - T * 0.36);
+    ctx.restore();
+    return;
+  }
+  const rand = jitter(o.seed || 7);
+  for (const side of [-1, 1]) {
+    ctx.save();
+    ctx.scale(side, 1);
+    ctx.beginPath();
+    ctx.moveTo(-S / 2, -T / 2);
+    ctx.lineTo(-S * (0.34 + rand() * 0.06), -T / 2);
+    for (let i = 1; i < 4; i++) ctx.lineTo(-S * (0.26 + rand() * 0.14), -T / 2 + (T * i) / 4);
+    ctx.lineTo(-S * (0.34 + rand() * 0.06), T / 2);
+    ctx.lineTo(-S / 2, T / 2);
+    ctx.closePath();
+    ctx.fillStyle = look.wall;
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(255,138,80,0.75)';
+    ctx.lineWidth = Math.max(1, S * 0.03);
+    ctx.stroke();
+    ctx.restore();
+  }
+  ctx.fillStyle = 'rgba(120,108,96,0.9)';
+  for (let i = 0; i < 6; i++) {
+    const x = (rand() - 0.5) * S * 0.5, y = (rand() - 0.5) * T * 1.6, r = S * (0.03 + rand() * 0.04);
+    ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fill();
+  }
+}
+
 const ART = {
+  breach: breachArt,
   bulkhead: (ctx, o) => bulkheadArt(ctx, o),
   hatch: hatchArt,
   airlock: airlockArt,

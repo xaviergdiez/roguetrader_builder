@@ -83,6 +83,7 @@ import { placeEntries, entriesOn, entryInUse, entryWayById, ENTRY_WAYS } from '.
 import { joinDecks, JOIN_SIDES } from './deckjoin.js';
 import { camerasSpotting } from './cameras.js';
 import { arrivalPoints, rollArrival, layArrivals, ARRIVALS_MAX } from './arrivals.js';
+import { FURNITURE, FURNITURE_GROUPS, furnitureById, layFurniture } from './furniture.js';
 import { doorsOfRoom, controlDoors, workControl, setJammer, nearestHazard, turnValve, CONTROL_ACTS, WORKED_KINDS } from './controls.js';
 import {
   spriteRole, spriteTurn, SPRITE_SLOTS, cellRect, keyBlack, tokenDirFor
@@ -1665,6 +1666,9 @@ export default function BattleMap({
   const [markerType, setMarkerType] = useToolOption(shared, 'markerType', 'objective');
   // The Props tool: what is laid next, turned and sized; and the prop in hand.
   const [propType, setPropType] = useToolOption(shared, 'propType', 'pew');
+  // Working furniture (furniture.js): when one is picked, the Props tool lays
+  // it, with what it does, instead of a picture.
+  const [furnType, setFurnType] = useToolOption(shared, 'furnType', '');
   const [propRot, setPropRot] = useToolOption(shared, 'propRot', 0);
   const [propScale, setPropScale] = useToolOption(shared, 'propScale', 1);
   const [propSel, setPropSel] = useState(null);
@@ -2816,6 +2820,13 @@ export default function BattleMap({
     }
     // Laid on the deck, not in the void beside it.
     if (Object.keys(m.floor).length && !m.floor[Math.floor(f.x) + ',' + Math.floor(f.y)]) { setPropSel(null); return; }
+    // WORKING FURNITURE: its squares laid from the one clicked, turned by
+    // the tool's Turn to the nearest quarter.
+    if (furnType) {
+      const r = layFurniture(m, furnType, { x: Math.floor(f.x), y: Math.floor(f.y) }, Math.round(propRot / 90) % 4);
+      if (r) patch(r.patch);
+      return;
+    }
     const p = readProp({ id: newPropId(), type: propType, x: f.x, y: f.y, rot: propRot, scale: propScale }, m.cols, m.rows);
     if (!p) return;
     patch({ props: [...m.props, p] });
@@ -9063,6 +9074,18 @@ export default function BattleMap({
           const selType = sel ? propTypeById(sel.type) : null;
           const painted = Boolean(propArtRef.current[m.theme]);
           return (<>
+            <label className="rt-bm-num" title="The ship's working fittings, laid with what they do: cover that bursts, panels that work, a leak and its valve, pods. Pick one and click the deck; None goes back to props.">
+              <span>Working furniture</span>
+              <select value={furnType} aria-label="Working furniture" onChange={(e) => setFurnType(e.target.value)}>
+                <option value="">None (lay props)</option>
+                {FURNITURE_GROUPS.map((gname) => (
+                  <optgroup key={gname} label={gname}>
+                    {FURNITURE.filter((t) => t.group === gname).map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
+                  </optgroup>
+                ))}
+              </select>
+            </label>
+            {furnType && <span className="rt-bm-hint">{furnitureById(furnType).note} Click a square to lay it; Turn stands it the other way.</span>}
             <label className="rt-bm-num"><span>Prop</span>
               <select value={propType} onChange={(e) => setPropType(e.target.value)}>
                 {PROP_GROUPS.map((gname) => (

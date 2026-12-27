@@ -79,6 +79,7 @@ import { centreCrop, cropRect, dragBy, zoomTo, scaleBounds } from './texturecrop
 import { generateDeck, growDeck as buildAroundDeck, newSeed, DECK_STYLES, styleById, LOOP_LEVELS, xanderDeck } from './mapgen.js';
 import { deckStructure, describeStructure } from './deckgraph.js';
 import { placePaths, describePaths, PATH_LEVELS } from './deckpaths.js';
+import { placeEntries, entriesOn, entryInUse, entryWayById, ENTRY_WAYS } from './deckentries.js';
 import {
   spriteRole, spriteTurn, SPRITE_SLOTS, cellRect, keyBlack, tokenDirFor
 } from './spritesheet.js';
@@ -145,7 +146,7 @@ const PLAY_TOOLS = ['fog', 'start', 'contact', 'noise', 'light', 'trigger', 'are
 
 /* Markers that are part of the deck rather than laid on it mid-session: a
    click in play WORKS them (or leaves them be), it never lifts them. */
-const FIXTURES = new Set(['cogitator', 'turret', 'shrine', 'vent', 'lamp', 'stairs', 'drop', 'lever']);
+const FIXTURES = new Set(['cogitator', 'turret', 'shrine', 'vent', 'lamp', 'stairs', 'drop', 'lever', 'entry']);
 // The colours a lamp can be given from the menu.
 const LAMP_COLOURS = [['#ffd59a', 'Lamp-warm'], ['#f4f1e8', 'White'], ['#ff5a3c', 'Red (alarm)'], ['#7ee08a', 'Green'], ['#7fb8ff', 'Blue']];
 const FACINGS = ['North', 'North-east', 'East', 'South-east', 'South', 'South-west', 'West', 'North-west'];
@@ -730,6 +731,63 @@ function drawDrop(ctx, x0, y0, px, mk, cx, cy) {
   ctx.fill();
   ctx.stroke();
   ctx.restore();
+}
+
+/* A way in (deckentries.js): an arrow coming in from the hull side, by the
+   way's colour. A breach also gets its ring of slag, torn into the hull
+   side of the square. `inUse` (the start is on it) draws it bright. */
+const ENTRY_COLOUR = { airlock: '#4fc3f7', breach: '#ff7043', hatch: '#b0bec5' };
+function drawEntry(ctx, x0, y0, px, mk, inUse) {
+  const col = ENTRY_COLOUR[mk.way] || ENTRY_COLOUR.airlock;
+  const face = { n: [0, -1], e: [1, 0], s: [0, 1], w: [-1, 0] }[mk.face] || [0, -1];
+  const mx = x0 + px / 2, my = y0 + px / 2;
+  // The arrow points away from the hull: in, onto the deck.
+  const ang = Math.atan2(-face[1], -face[0]);
+  ctx.save();
+  if (mk.way === 'breach') {
+    const hx = mx + face[0] * px * 0.42, hy = my + face[1] * px * 0.42;
+    ctx.fillStyle = 'rgba(20,8,4,0.85)';
+    ctx.strokeStyle = '#ff8a50';
+    ctx.lineWidth = Math.max(1.5, px * 0.05);
+    ctx.beginPath();
+    for (let i = 0; i < 12; i++) {
+      const a = (i / 12) * Math.PI * 2, r = px * (i % 2 ? 0.2 : 0.27);
+      const x = hx + Math.cos(a) * r, y = hy + Math.sin(a) * r;
+      if (i) ctx.lineTo(x, y); else ctx.moveTo(x, y);
+    }
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+  }
+  ctx.globalAlpha = inUse ? 1 : 0.8;
+  ctx.translate(mx, my);
+  ctx.rotate(ang);
+  const L = px * 0.34, W = px * 0.2;
+  ctx.fillStyle = col;
+  ctx.strokeStyle = 'rgba(0,0,0,0.75)';
+  ctx.lineWidth = Math.max(1, px * 0.03);
+  ctx.beginPath();
+  ctx.moveTo(L, 0);
+  ctx.lineTo(L * 0.1, -W);
+  ctx.lineTo(L * 0.1, -W * 0.42);
+  ctx.lineTo(-L, -W * 0.42);
+  ctx.lineTo(-L, W * 0.42);
+  ctx.lineTo(L * 0.1, W * 0.42);
+  ctx.lineTo(L * 0.1, W);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+  ctx.restore();
+  if (inUse) {
+    ctx.save();
+    ctx.strokeStyle = col;
+    ctx.lineWidth = Math.max(1.5, px * 0.05);
+    ctx.setLineDash([px * 0.08, px * 0.06]);
+    ctx.beginPath();
+    ctx.arc(mx, my, px * 0.45, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+  }
 }
 
 /* How dark the deck's own light is drawn, when the GM asks for it to be
@@ -1596,6 +1654,10 @@ export default function BattleMap({
   const [genTraps, setGenTraps] = useState(0);
   const [genRooms, setGenRooms] = useState(false);
   const [genGate, setGenGate] = useState(false);
+  /* Ways in (deckentries.js): the main airlock, a boarding breach and a
+     maintenance hatch on the deck's outer edge. The GM picks one at the
+     table and the start flag follows. On by default. */
+  const [genEntries, setGenEntries] = useState(true);
   /* The GM's own quests, kept in this browser, and the one being written:
      picking a saved one copies it here to change; Save writes it back. */
   const [myQuests, setMyQuests] = useState(() => {
@@ -4398,6 +4460,7 @@ export default function BattleMap({
         if (mk.type === 'lamp') { drawLampFixture(ctx, cx * px, cy * px, px, mk); return; }
         if (mk.type === 'stairs') { withContactShadow(ctx, px, z, () => drawStairs(ctx, cx * px, cy * px, px, mk)); return; }
         if (mk.type === 'drop') { drawDrop(ctx, cx * px, cy * px, px, mk, cx, cy); return; }
+        if (mk.type === 'entry') { drawEntry(ctx, cx * px, cy * px, px, mk, Boolean(m.start && m.start.x === cx && m.start.y === cy)); return; }
         if (mk.type === 'cogitator') {
           withContactShadow(ctx, px, z, () => drawTerminal(ctx, cx * px, cy * px, px, mk.state, tokenAt('cover', 'machinery', null, cx, cy)));
           return;
@@ -5884,30 +5947,45 @@ export default function BattleMap({
     const traps = genTraps && ends
       ? placeTraps(out, { count: genTraps, seed: out.seed, start: ends.start, taken: questTriggers.flatMap((t) => t.cells) })
       : [];
-    const described = genRooms ? describeRooms(out, { seed: out.seed, max: 40 - questTriggers.length - traps.length }) : [];
-    const markersAfter = { ...(q ? q.markers : {}), ...(gate ? gate.markers : {}) };
-    /* UNUSUAL PATHS, after the quest and the gate so they never sit on their
-       squares, and measured from the start the deck is played from: nothing
-       reachable from there needs a secret door found or rubble dug. */
-    const startAt = q ? q.start : ends ? ends.start : null;
+    const markersQuest = { ...(q ? q.markers : {}), ...(gate ? gate.markers : {}) };
+    const doorsQuest = gate ? { ...out.doors, ...gate.doors } : out.doors;
+    const trapCells = traps.flatMap((t) => t.cells || []);
+    /* WAYS IN, on the deck's outer edge: the airlock by the start, a breach
+       and a hatch far from it. The start flag moves to the airlock: the GM
+       can pick another at the table. Never in the room that holds the goal. */
+    const ways = genEntries ? placeEntries({
+      cols: m.cols, rows: m.rows, floor: out.floor, doors: doorsQuest, markers: markersQuest,
+      start: q ? q.start : ends ? ends.start : null
+    }, { seed: out.seed, taken: [...(q ? Object.keys(q.contacts) : []), ...trapCells] }) : null;
+    const entryTriggers = ways ? ways.triggers : [];
+    const described = genRooms ? describeRooms(out, { seed: out.seed, max: 40 - questTriggers.length - traps.length - entryTriggers.length }) : [];
+    const markersAfter = ways ? ways.markers : markersQuest;
+    const startAt = ways && ways.placed.length ? ways.start : q ? q.start : ends ? ends.start : null;
+    /* UNUSUAL PATHS, after the quest, the gate and the ways in so they never
+       sit on their squares, and measured from the start the deck is played
+       from: nothing reachable from there needs a secret door found or
+       rubble dug. */
     const paths = genPaths === 'none' ? null : placePaths({
-      cols: m.cols, rows: m.rows, floor: out.floor,
-      doors: gate ? { ...out.doors, ...gate.doors } : out.doors,
+      cols: m.cols, rows: m.rows, floor: ways ? ways.floor : out.floor,
+      doors: ways ? ways.doors : doorsQuest,
       markers: markersAfter, ground: m.ground, start: startAt
     }, {
       style: genStyle, level: genPaths, seed: out.seed,
-      taken: [...(q ? Object.keys(q.contacts) : []), ...questTriggers.flatMap((t) => t.cells), ...traps.flatMap((t) => t.cells || [])]
+      taken: [...(q ? Object.keys(q.contacts) : []), ...questTriggers.flatMap((t) => t.cells), ...trapCells,
+        ...(ways ? ways.placed.flatMap((x) => [x.at, x.door].filter(Boolean)) : [])]
     });
     patch({
-      floor: paths ? paths.floor : out.floor,
-      doors: paths ? paths.doors : gate ? { ...out.doors, ...gate.doors } : out.doors,
+      floor: paths ? paths.floor : ways ? ways.floor : out.floor,
+      doors: paths ? paths.doors : ways ? ways.doors : doorsQuest,
       ...(paths ? { ground: paths.ground } : {}),
       // Everything that was placed ON the old deck refers to squares that no
       // longer exist. Left behind, a crate sits in the void and a contact
       // pings from inside a wall, and a trap waits on squares that are wall.
-      cover: {}, props: [], hazards: {}, markers: paths ? paths.markers : markersAfter, contacts: {}, triggers: [...described, ...questTriggers, ...traps],
+      cover: {}, props: [], hazards: {}, markers: paths ? paths.markers : markersAfter, contacts: {},
+      triggers: [...described, ...questTriggers, ...traps, ...entryTriggers],
       explored: {}, viewpoint: null, quest: null,
       ...(q ? { contacts: q.contacts, start: q.start, quest: q.quest } : ends ? { start: ends.start } : {}),
+      ...(startAt ? { start: startAt } : {}),
       ...(genStyle === 'caverns' ? { outline: 'organic' } : m.outline === 'organic' ? { outline: 'square' } : {})
     });
     if (q) setQuestOpen(true);
@@ -5923,7 +6001,8 @@ export default function BattleMap({
     const remake = `Seed ${out.seed}, ${LOOP_LEVELS.find((l) => l.id === genLoops).name.toLowerCase()} loops`
       + (out.loops ? ` (${out.loops} way${out.loops === 1 ? '' : 's'} round added)` : '')
       + `, ${{ none: 'no', few: 'a few', many: 'many' }[genPaths]} unusual paths${odd ? `: ${odd}` : ''}.`
-      + (paths && paths.placed.some((x) => x.kind === 'drop') ? ' The drop shaft leads nowhere yet: right-click it to choose the deck below.' : '');
+      + (paths && paths.placed.some((x) => x.kind === 'drop') ? ' The drop shaft leads nowhere yet: right-click it to choose the deck below.' : '')
+      + (ways && ways.placed.length ? ` ${waysText(ways.placed)} The party comes in by the airlock: pick another way in under Way in, or right-click it.` : '');
     setDeckMsg(remake + ' ' + (genQuest && !q
       ? 'This layout came out with too few rooms for a quest. Try another seed or a bigger grid.'
       : q ? `${q.quest.title}: the starting room, ${Object.keys(q.markers).length} marker${Object.keys(q.markers).length === 1 ? '' : 's'}, `
@@ -5951,6 +6030,43 @@ export default function BattleMap({
     setDeckMsg(`Added ${n} way${n === 1 ? '' : 's'} round${hid ? ', one behind a secret door' : ''} (seed ${x.seed}):`
       + ` ${x.before.loops} loop${x.before.loops === 1 ? '' : 's'} before, ${x.after.loops} now. Undo takes ${n === 1 ? 'it' : 'them'} back.`);
   };
+  /* ADD WAYS IN to the deck on the map, however it was made: whichever of
+     the airlock, the breach and the hatch it lacks, on its outer edge. The
+     start flag goes to the airlock only when there is none set. */
+  const entriesIt = () => {
+    const have = new Set(entriesOn(m).map((e) => e.way));
+    const want = ENTRY_WAYS.map((w) => w.id).filter((w) => !have.has(w));
+    if (!want.length) { setDeckMsg('This deck already has all three ways in. Pick which one the party uses under Way in.'); return; }
+    const seed = genSeed.trim() || newSeed();
+    const taken = [...Object.keys(m.contacts || {}), ...(m.triggers || []).filter((t) => t.cells.length < 40).flatMap((t) => t.cells)];
+    const w = placeEntries(m, { seed, ways: want, taken });
+    if (!w.placed.length) {
+      setDeckMsg('No room or corridor here reaches the deck\u2019s outer edge: a way in needs a side with nothing but void beyond it.');
+      return;
+    }
+    setGenSeed(w.seed);
+    const triggers = [...(m.triggers || []), ...w.triggers].slice(0, 40);
+    patch({ floor: w.floor, doors: w.doors, markers: w.markers, triggers, ...(m.start ? {} : { start: w.start }) });
+    setDeckMsg(`${waysText(w.placed)}${m.start ? ' The start is where it was: pick a way in under Way in.' : ' The party comes in by the first.'} Undo takes them back.`);
+  };
+  // "Added the main airlock, a boarding breach and a maintenance hatch."
+  const waysText = (placed) => {
+    const names = placed.map((p) => entryWayById(p.way).name.toLowerCase().replace(/^main /, 'the main ').replace(/^(boarding|maintenance)/, 'a $1'));
+    return `Ways in: ${names.length > 1 ? names.slice(0, -1).join(', ') + ' and ' + names[names.length - 1] : names[0]}.`;
+  };
+  // The party's way in: the start flag goes to the entry's square.
+  const chooseEntry = (e) => {
+    if (!e) return;
+    patch({ start: { x: e.x, y: e.y } });
+    setDeckMsg(`The party comes in by the ${entryWayById(e.way).name.toLowerCase()}. ${entryWayById(e.way).note}`);
+  };
+  const entries = useMemo(() => entriesOn(m),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [m.markers, m.floor]);
+  const entryNow = useMemo(() => entryInUse(m),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [m.markers, m.floor, m.start]);
+
   /* ADD UNUSUAL PATHS to the deck on the map, however it was made: the
      Paths share for the Layout chosen (A few when Paths is None), off every
      marker, contact and trigger already there. One undoable step. */
@@ -6820,6 +6936,15 @@ export default function BattleMap({
         radio('st-up', 'Up', mkHere.dir === 'up', () => setStairs({ dir: 'up' }))
       ]);
       if (mkHere.to) add('h-stairs-go', 'Go', [radio('st-go', tab === 'play' ? 'Take the stairs' : 'Open that deck', false, () => takeStairs(hereCell))]);
+    }
+    if (mkHere && mkHere.type === 'entry') {
+      const here = entries.find((e) => e.k === hereKey);
+      add('h-entry', 'This way in is', ENTRY_WAYS.map((w) => radio('en-' + w.id, w.name, mkHere.way === w.id,
+        () => patch({ markers: { ...m.markers, [hereKey]: { ...mkHere, way: w.id, label: w.name } } }))));
+      add('h-entry-use', 'The party', [
+        radio('en-use', 'Comes in here', Boolean(m.start && m.start.x === hereCell.x && m.start.y === hereCell.y),
+          () => chooseEntry(here || { ...hereCell, way: mkHere.way }))
+      ]);
     }
     if (mkHere && mkHere.type === 'drop') {
       const setDrop = (ch) => patch({ markers: { ...m.markers, [hereKey]: { ...mkHere, ...ch } } });
@@ -7948,6 +8073,16 @@ export default function BattleMap({
               <span className="rt-bm-hint" style={{ margin: 0 }} title="Fog regions, loops round them (hidden: only through a secret door or a crawlway), places with one way in, places the deck falls apart without, and how far the farthest is from the start.">
                 <b>This deck:</b> {describeStructure(structure)}
               </span>
+              {entries.length > 0 && (
+                <label className="rt-bm-num" title={entryNow ? entryWayById(entryNow.way).note : 'The start is not on a way in: the party is already aboard.'}>
+              <span>Way in</span>
+              <select aria-label="Way in" value={entryNow ? entryNow.k : ''}
+                onChange={(e) => chooseEntry(entries.find((x) => x.k === e.target.value))}>
+                {!entryNow && <option value="">{m.start ? 'Elsewhere (the flag)' : 'Not chosen'}</option>}
+                {entries.map((e) => <option key={e.k} value={e.k}>{e.label}</option>)}
+              </select>
+            </label>
+              )}
               <button type="button" className="rt-btn ghost" onClick={xanderIt}
                 title="Add a few ways round to the deck as it is: places near on the deck and far by the way round are joined, dead ends first. Nothing that is there moves.">
                 Xander this deck
@@ -7956,6 +8091,10 @@ export default function BattleMap({
                 <input type="checkbox" checked={xanderSecret} onChange={(e) => setXanderSecret(e.target.checked)} />
                 <span>one behind a secret door</span>
               </label>
+              <button type="button" className="rt-btn ghost" onClick={entriesIt}
+                title="Add the ways in this deck lacks: a main airlock, a boarding breach and a maintenance hatch on its outer edge.">
+                Add ways in
+              </button>
               <button type="button" className="rt-btn ghost" onClick={pathsIt}
                 title="Add secret doors, crawlways, viewports, rockfalls and a drop shaft to the deck as it is, by the Layout's share. None of them is ever the only way anywhere.">
                 Add unusual paths
@@ -8002,6 +8141,10 @@ export default function BattleMap({
             <label className="rt-bm-num" title="A barred gate on the way to the far end, and its lever somewhere the party can reach first">
               <input type="checkbox" checked={genGate} onChange={(e) => setGenGate(e.target.checked)} />
               <span>Gate and lever</span>
+            </label>
+            <label className="rt-bm-num" title="The main airlock by the start (alarmed), a boarding breach far from it, and a quiet maintenance hatch, on the deck's outer edge. Pick which one the party uses at the table.">
+              <input type="checkbox" checked={genEntries} onChange={(e) => setGenEntries(e.target.checked)} />
+              <span>Three ways in</span>
             </label>
           </div>
           {ownQuest && (() => {
@@ -8569,6 +8712,13 @@ export default function BattleMap({
               them, and the deck left behind is kept as it stands for when they return.
             </span>
           )}
+          {markerType === 'entry' && (
+            <span className="rt-bm-hint">
+              A way aboard: right-click it to say which (main airlock, boarding breach, maintenance hatch) and to have
+              the party come in by it. The generator lays three on the deck's outer edge; Add ways in does it for a
+              drawn deck.
+            </span>
+          )}
           {markerType === 'drop' && (
             <span className="rt-bm-hint">
               A one-way way down: a collapsed floor, a sinkhole, a cargo chute. Right-click it to choose the deck it
@@ -8739,6 +8889,16 @@ export default function BattleMap({
           </span>
           {m.start && (
             <button type="button" className="rt-btn" onClick={() => patch({ start: null })}>Clear the start</button>
+          )}
+          {entries.length > 0 && (
+            <label className="rt-bm-num" title={entryNow ? entryWayById(entryNow.way).note : 'The start is not on a way in: the party is already aboard.'}>
+              <span>Way in</span>
+              <select aria-label="Way in" value={entryNow ? entryNow.k : ''}
+                onChange={(e) => chooseEntry(entries.find((x) => x.k === e.target.value))}>
+                {!entryNow && <option value="">{m.start ? 'Elsewhere (the flag)' : 'Not chosen'}</option>}
+                {entries.map((e) => <option key={e.k} value={e.k}>{e.label}</option>)}
+              </select>
+            </label>
           )}
         </>)}
 

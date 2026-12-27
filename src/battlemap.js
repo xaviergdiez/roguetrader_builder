@@ -830,7 +830,11 @@ export const MARKER_TYPES = [
   // Nobody climbs back up. See dropOut and arrivalOn.
   { id: 'drop', name: 'Drop shaft (one way down)', colour: '#a1887f' },
   // Works a barred gate: `gate` names the gate's square. See pullLever.
-  { id: 'lever', name: 'Lever (works a gate)', colour: '#b0bec5' }
+  { id: 'lever', name: 'Lever (works a gate)', colour: '#b0bec5' },
+  // A way aboard on the deck's outer edge: `way` is airlock, breach or hatch,
+  // `face` the side the hull is on. The GM picks one and the start flag
+  // follows it. See deckentries.js.
+  { id: 'entry', name: 'Way in (airlock, breach, hatch)', colour: '#4fc3f7' }
 ];
 // A lamp's reach in squares, and the warm light it gives unless told.
 export const LAMP_RADIUS = 6;
@@ -1111,6 +1115,10 @@ export function readMap(m) {
       if (rec.type === 'stairs') {
         rec.to = typeof v.to === 'string' && /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(v.to) ? v.to : null;
         rec.dir = v.dir === 'up' ? 'up' : 'down';
+      }
+      if (rec.type === 'entry') {
+        rec.way = ['airlock', 'breach', 'hatch'].includes(v.way) ? v.way : 'airlock';
+        rec.face = ['n', 'e', 's', 'w'].includes(v.face) ? v.face : null;
       }
       if (rec.type === 'drop') {
         const deckId = (x) => (typeof x === 'string' && /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(x) ? x : null);

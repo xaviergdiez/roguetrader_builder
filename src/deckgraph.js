@@ -98,6 +98,7 @@ export function deckGraph(map) {
   const markers = m.markers || {};
   const vents = new Map();
   const exits = [];
+  const entries = [];
   for (const [k, v] of Object.entries(markers)) {
     if (!v || placeOf.get(k) == null) continue;
     if (v.type === 'vent' && v.pair) {
@@ -105,6 +106,8 @@ export function deckGraph(map) {
       vents.get(v.pair).push(k);
     } else if (v.type === 'stairs') {
       exits.push({ place: placeOf.get(k), at: k, to: v.to || null });
+    } else if (v.type === 'entry') {
+      entries.push({ place: placeOf.get(k), at: k, way: v.way || 'airlock' });
     } else if (v.type === 'drop' && v.end !== 'foot') {
       // A way off the deck that is never a way back on.
       exits.push({ place: placeOf.get(k), at: k, to: v.to || null, oneWay: true });
@@ -115,7 +118,7 @@ export function deckGraph(map) {
     const a = placeOf.get(ends[0]), b = placeOf.get(ends[1]);
     if (a !== b) ways.push({ a: Math.min(a, b), b: Math.max(a, b), via: 'vent', at: ends.slice() });
   }
-  return { places, placeOf, ways, views, exits };
+  return { places, placeOf, ways, views, exits, entries };
 }
 
 /* A ROOM, as against a run of corridor: a place with some square that has
@@ -268,6 +271,7 @@ export function deckStructure(map, { from } = {}) {
     chokepoints: cutPlaces(all).size,
     farthest: { place: far, hops: d[far], from: origin },
     cutOff: d.filter((v) => v === Infinity).length,
+    entries: g.entries.length,
     graph: g
   };
 }
@@ -283,6 +287,7 @@ export function describeStructure(s) {
     n(s.chokepoints, 'chokepoint', 'chokepoints')
   ];
   if (s.farthest && s.farthest.hops > 0) parts.push(`farthest ${n(s.farthest.hops, 'door', 'doors')} away`);
+  if (s.entries) parts.push(n(s.entries, 'way in', 'ways in'));
   if (s.cutOff) parts.push(`${n(s.cutOff, 'place', 'places')} cut off`);
   return parts.join(' · ');
 }

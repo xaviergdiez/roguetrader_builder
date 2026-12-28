@@ -625,6 +625,7 @@ function outlinePaths(outline, px) {
 /* Stairs to another deck: treads seen from above, each a little darker as
    they go down (or lighter as they go up), and an arrow the way they go. */
 function drawStairs(ctx, x0, y0, px, mk) {
+  if (mk.dir === 'fore' || mk.dir === 'aft') { drawPassage(ctx, x0, y0, px, mk); return; }
   const pad = px * 0.1, w = px - pad * 2, n = 5;
   const h = w / n;
   ctx.save();
@@ -655,6 +656,43 @@ function drawStairs(ctx, x0, y0, px, mk) {
   ctx.lineTo(cx + a * 0.4, cy - s * a);
   ctx.lineTo(cx + a * 0.4, cy - s * a * 0.2);
   ctx.lineTo(cx + a, cy - s * a * 0.2);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+  ctx.restore();
+}
+
+/* A bulkhead passage to the compartment fore or aft (shiplinks.js): a hatch
+   plate with hazard bands down its two sides and an arrow the way it goes,
+   east for fore, west for aft, as the ship plan has the prow to the right. */
+function drawPassage(ctx, x0, y0, px, mk) {
+  const pad = px * 0.1, w = px - pad * 2;
+  ctx.save();
+  ctx.fillStyle = '#23262b';
+  ctx.fillRect(x0 + pad, y0 + pad, w, w);
+  const band = w * 0.16;
+  for (const bx of [x0 + pad, x0 + pad + w - band]) {
+    ctx.fillStyle = '#c9a227';
+    ctx.fillRect(bx, y0 + pad, band, w);
+    ctx.fillStyle = '#111';
+    for (let i = 0; i < 4; i++) ctx.fillRect(bx, y0 + pad + (i * 2 + 0.5) * (w / 8), band, w / 16);
+  }
+  ctx.strokeStyle = '#c9a227';
+  ctx.lineWidth = Math.max(1.5, px * 0.045);
+  ctx.strokeRect(x0 + pad, y0 + pad, w, w);
+  const cx = x0 + px / 2, cy = y0 + px / 2, a = px * 0.17;
+  const s = mk.dir === 'aft' ? -1 : 1;
+  ctx.fillStyle = mk.to ? '#ffd66b' : 'rgba(255,214,107,0.4)';
+  ctx.strokeStyle = '#000';
+  ctx.lineWidth = Math.max(1, px * 0.025);
+  ctx.beginPath();
+  ctx.moveTo(cx + s * a, cy);
+  ctx.lineTo(cx - s * a * 0.2, cy - a);
+  ctx.lineTo(cx - s * a * 0.2, cy - a * 0.4);
+  ctx.lineTo(cx - s * a, cy - a * 0.4);
+  ctx.lineTo(cx - s * a, cy + a * 0.4);
+  ctx.lineTo(cx - s * a * 0.2, cy + a * 0.4);
+  ctx.lineTo(cx - s * a * 0.2, cy + a);
   ctx.closePath();
   ctx.fill();
   ctx.stroke();
@@ -2257,14 +2295,18 @@ export default function BattleMap({
     }
     const name = deck.name || 'Untitled deck';
     if (library && library.travel && tab === 'play') {
+      const here = m.markers[cellKey(pos.x, pos.y)] || {};
+      const level = here.dir === 'fore' || here.dir === 'aft';
       if (!await confirmInMap({
-        title: `Take the stairs to \u201c${name}\u201d?`,
-        body: 'That deck takes this one\u2019s place on the table, the party at the foot of the stairs. This deck is kept'
+        title: level ? `Through to \u201c${name}\u201d?` : `Take the stairs to \u201c${name}\u201d?`,
+        body: 'That deck takes this one\u2019s place on the table, the party at '
+          + (level ? 'the other side of the passage' : 'the foot of the stairs') + '. This deck is kept'
           + ' as it stands, doors and fog, for when they come back. Undo (Cmd/Ctrl+Z) brings it straight back.',
         yes: 'Take them'
       })) return;
       const before = mapRef.current;
-      const ok = await library.travel(deck.id);
+      const taken = m.markers[cellKey(pos.x, pos.y)];
+      const ok = await library.travel(deck.id, { pair: (taken && taken.pair) || null });
       if (ok) remember(before);
       gestureRef.current = false;
       originRef.current = null; measureRef.current = null;
@@ -2343,7 +2385,7 @@ export default function BattleMap({
         yes: 'Go down'
       })) return;
       const before = mapRef.current;
-      const ok = await library.travel(deck.id, { via: 'drop' });
+      const ok = await library.travel(deck.id, { via: 'drop', pair: (mk && mk.pair) || null });
       if (ok) remember(before);
       gestureRef.current = false;
       originRef.current = null; measureRef.current = null;
@@ -7357,11 +7399,13 @@ export default function BattleMap({
       add('h-stairs', 'They lead to', [
         radio('st-none', 'Nowhere yet', !mkHere.to, () => setStairs({ to: null })),
         ...others.slice(0, 30).map((d) => radio('st-' + d.id, d.name || 'Untitled deck', mkHere.to === d.id,
-          () => setStairs({ to: d.id, label: (mkHere.dir === 'up' ? 'Up to ' : 'Down to ') + (d.name || 'a deck') })))
+          () => setStairs({ to: d.id, label: ({ up: 'Up to ', fore: 'Fore to ', aft: 'Aft to ' }[mkHere.dir] || 'Down to ') + (d.name || 'a deck') })))
       ]);
       add('h-stairs-dir', 'They go', [
-        radio('st-down', 'Down', mkHere.dir !== 'up', () => setStairs({ dir: 'down' })),
-        radio('st-up', 'Up', mkHere.dir === 'up', () => setStairs({ dir: 'up' }))
+        radio('st-down', 'Down', !['up', 'fore', 'aft'].includes(mkHere.dir), () => setStairs({ dir: 'down' })),
+        radio('st-up', 'Up', mkHere.dir === 'up', () => setStairs({ dir: 'up' })),
+        radio('st-fore', 'Fore (a passage)', mkHere.dir === 'fore', () => setStairs({ dir: 'fore' })),
+        radio('st-aft', 'Aft (a passage)', mkHere.dir === 'aft', () => setStairs({ dir: 'aft' }))
       ]);
       if (mkHere.to) add('h-stairs-go', 'Go', [radio('st-go', tab === 'play' ? 'Take the stairs' : 'Open that deck', false, () => takeStairs(hereCell))]);
     }

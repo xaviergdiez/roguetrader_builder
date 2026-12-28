@@ -93,6 +93,7 @@ import {
 } from './voidcombat.js';
 import { partsOfBlueprint, partsOfNpc, critTargets, driveOf, shipPlan, labelOf } from './shipplan.js';
 import { compartmentDeck, kindOf, deckSizeFor, deckNameFor } from './compartmentdeck.js';
+import { linkShip, describeShipLinks } from './shiplinks.js';
 import ShipPlan from './ShipPlan.jsx';
 import HazardPanel from './HazardPanel.jsx';
 import {
@@ -4269,7 +4270,7 @@ export default function RogueTraderBuilder({ me, cloud }) {
        left them; the deck reached is the one kept from last time, or laid out
        fresh for play. The last four decks are kept, which is a ship's worth
        for a night and keeps the shared table state small. */
-    travel: async (id, { via } = {}) => {
+    travel: async (id, { via, pair } = {}) => {
       const full = await fetchDeck(id);
       if (!full) return false;
       setCombat((c) => {
@@ -4283,13 +4284,25 @@ export default function RogueTraderBuilder({ me, cloud }) {
         while (keys.length > 4) delete kept[keys.shift()];
         const base = stored ? readBattleMap(stored) : publishMap(full);
         // Down a drop shaft, the party lands at its foot, not at stairs back.
-        const map = arriveFrom({ ...base, deck: id }, leaving.deck, { via });
+        // Up the stairs they took, they come out at the other end of the same
+        // stairs (a link's `pair`), where two join the same decks.
+        const map = arriveFrom({ ...base, deck: id }, leaving.deck, { via, pair });
         return { ...c, ground: { ...g, npcs: g.npcs || [], map, decksInPlay: kept } };
       });
       setMapView('live');
       return true;
     },
     create: () => { const made = createDeck(); setMapView('design'); return made; },
+    /* Many decks at once, from the ship plan (shiplinks.js): those the library
+       has are given their new maps, the rest are added. Nothing is opened. */
+    putMany: (list) => {
+      setDecks((prev) => {
+        const ids = new Set(prev.map((d) => d.id));
+        const byId = new Map(list.map((d) => [d.id, d]));
+        const kept = prev.map((d) => (byId.has(d.id) ? { ...d, map: byId.get(d.id).map, dirty: true } : d));
+        return [...kept, ...list.filter((d) => !ids.has(d.id)).map((d) => ({ id: d.id, name: d.name, map: d.map, dirty: true }))];
+      });
+    },
     // A deck that comes already built (a compartment off the ship plan):
     // into the library and open to draw on, as a new one would be.
     createFrom: ({ name, map }) => {
@@ -11624,6 +11637,28 @@ function GmPanelBase({ printCrew = [], onLore, fleet, setFleet, combat, setComba
           setGmTab('map');
           say({ kind: 'event', text: `${made.name}: mapped, ${made.cols}\u00d7${made.rows} squares.` });
         };
+        /* THE WHOLE SHIP, LINKED (shiplinks.js): a deck for every compartment
+           that has none, and on every deck the stairs, lifts, passages and
+           shafts to the compartments it touches on the plan, each leading
+           to that deck. Laid again, the old links are taken up first. */
+        const linkWholeShip = async () => {
+          if (!mapLib || !plan) return;
+          const have = {};
+          for (const room of plan.rooms) {
+            const dk = deckOfRoom(room);
+            if (!dk) continue;
+            const map = await mapLib.fetch(dk.id);
+            if (!map) { say({ kind: 'event', text: `${name}: the deck for the ${room.label} could not be read, so nothing was linked. Try again once it opens.` }); return; }
+            have[room.key] = { id: dk.id, name: dk.name, map };
+          }
+          const r = linkShip(plan, { shipName: name, have });
+          mapLib.putMany(r.decks.map((dk) => ({ id: dk.id, name: dk.name, map: dk.map })));
+          const made = r.decks.filter((dk) => dk.made).length;
+          say({ kind: 'event', text: `${name}: ${describeShipLinks(r.plan)}.`
+            + (made ? ` ${made} new deck${made === 1 ? '' : 's'} in the library.` : '')
+            + ' Every deck\u2019s stairs, lifts and passages lead to the compartment beside it.'
+            + (r.midship ? ` A boarding party lands mid-ship, on the ${r.midship.label}.` : '') });
+        };
         return (<>
           <div className="rt-sechead">
             <h4>Ship plan</h4>
@@ -11637,6 +11672,14 @@ function GmPanelBase({ printCrew = [], onLore, fleet, setFleet, combat, setComba
           {plan ? (<>
             <ShipPlan plan={plan} title={`${name}${hull && hull.name !== name ? ` \u00b7 ${hull.name}` : ''}`} editable onStatus={setStatus} onFire={setFire}
               mapOf={mapLib ? mapOf : null} onMap={mapLib ? mapRoom : null} edits={edits} onEdits={setEdits} />
+            {mapLib && (
+              <div className="rt-btnrow">
+                <button type="button" className="rt-btn ghost" onClick={linkWholeShip}
+                  title="A battle-map deck for every compartment, and on each the stairs, lifts and bulkhead passages to the ones it touches on the plan: a maintenance shaft wherever one stair would be the only way, an express lift from the bridge to the holds, a one-way drop chute from the gun decks, and the ship's ways in mid-ship on the spine.">
+                  Map the whole ship, linked
+                </button>
+              </div>
+            )}
             {fires.length > 0 && (
               <div className="rt-btnrow">
                 <button type="button" className="rt-btn ghost" onClick={() => { setVitals(ship.id, { fires: [] }); say({ kind: 'event', text: `${name}: every fire aboard is out.` }); }}>

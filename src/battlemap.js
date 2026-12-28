@@ -1206,8 +1206,12 @@ export function readMap(m) {
       }
       if (rec.type === 'stairs') {
         rec.to = typeof v.to === 'string' && /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(v.to) ? v.to : null;
-        rec.dir = v.dir === 'up' ? 'up' : 'down';
+        // Up or down a deck, or a passage fore or aft to the compartment beside.
+        rec.dir = ['up', 'fore', 'aft'].includes(v.dir) ? v.dir : 'down';
       }
+      // The two ends of one link between decks share a pair (shiplinks.js),
+      // so the party comes out at the end of the one they took.
+      if ((rec.type === 'stairs' || rec.type === 'drop') && typeof v.pair === 'string' && /^[A-Za-z0-9_-]{1,24}$/.test(v.pair)) rec.pair = v.pair;
       if (rec.type === 'exit') {
         rec.to = typeof v.to === 'string' && /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(v.to) ? v.to : null;
       }
@@ -2082,23 +2086,26 @@ export function dropOut(map, pos) {
 }
 
 /* Where the party comes out on a deck reached from deck `fromId`: the foot
-   of the stairs on it that lead back there; failing that, its starting room;
+   of the stairs on it that lead back there (the other end of the very link
+   taken, when the stairs had a `pair`); failing that, its starting room;
    failing that, the first stairs of any kind; failing that, nowhere (null),
    and the deck is entered as Play from the library enters it.
 
    Down a drop shaft (`via: 'drop'`) there are no stairs back to land at: the
    party comes down at the foot of the shaft from that deck, or any foot with
    no deck named, and failing those, the starting room as before. */
-export function arrivalOn(map, fromId, { via = 'stairs' } = {}) {
+export function arrivalOn(map, fromId, { via = 'stairs', pair = null } = {}) {
   const m = readMap(map);
   if (via === 'drop') {
     const feet = Object.entries(m.markers).filter(([k, v]) => v.type === 'drop' && v.end === 'foot' && m.floor[k]);
-    const foot = feet.find(([, v]) => fromId && v.from === fromId) || feet.find(([, v]) => !v.from);
+    const foot = (pair && feet.find(([, v]) => v.pair === pair)) || feet.find(([, v]) => fromId && v.from === fromId) || feet.find(([, v]) => !v.from);
     if (foot) return parseKey(foot[0]);
     if (m.start && m.floor[cellKey(m.start.x, m.start.y)]) return { x: m.start.x, y: m.start.y };
   }
   const stairs = Object.entries(m.markers).filter(([k, v]) => v.type === 'stairs' && m.floor[k]);
-  const back = stairs.find(([, v]) => fromId && v.to === fromId);
+  // The other end of the link taken, then any stairs back to where they came from.
+  const back = (pair && stairs.find(([, v]) => v.pair === pair && (!fromId || v.to === fromId)))
+    || stairs.find(([, v]) => fromId && v.to === fromId);
   if (back) return parseKey(back[0]);
   if (m.start && m.floor[cellKey(m.start.x, m.start.y)]) return { x: m.start.x, y: m.start.y };
   return stairs.length ? parseKey(stairs[0][0]) : null;

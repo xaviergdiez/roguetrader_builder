@@ -87,7 +87,9 @@ export function readProp(v, cols = 500, rows = 500) {
     type: t.id,
     x: clamp(snap(x, PROP_STEP), 0, cols),
     y: clamp(snap(y, PROP_STEP), 0, rows),
-    rot, scale
+    rot, scale,
+    // Laid by deckplaces.js as a room's landmark: laid again, it is taken up.
+    ...(v.landmark === true ? { landmark: true } : {})
   };
 }
 

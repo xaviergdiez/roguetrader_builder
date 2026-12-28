@@ -84,6 +84,7 @@ import { joinDecks, JOIN_SIDES } from './deckjoin.js';
 import { camerasSpotting } from './cameras.js';
 import { arrivalPoints, rollArrival, layArrivals, ARRIVALS_MAX } from './arrivals.js';
 import { FURNITURE, FURNITURE_GROUPS, furnitureById, layFurniture } from './furniture.js';
+import { placeObjective, placeLandmarks, describeLandmarks, roomKindsFromTriggers } from './deckplaces.js';
 import { BOARDING_METHODS, boardingMethodById, startBoarding, boardingObjectives, holdObjective, resolveBoardingRound, withdrawBoarding, boardingStanding, BOARDING_TARGET } from './boarding.js';
 import { doorsOfRoom, controlDoors, workControl, setJammer, nearestHazard, turnValve, CONTROL_ACTS, WORKED_KINDS } from './controls.js';
 import {
@@ -1810,6 +1811,10 @@ export default function BattleMap({
      maintenance hatch on the deck's outer edge. The GM picks one at the
      table and the start flag follows. On by default. */
   const [genEntries, setGenEntries] = useState(true);
+  // Step 6 of the Xandering build order (deckplaces.js): an objective where
+  // it is far and hard to reach, and a landmark in every room.
+  const [genObjective, setGenObjective] = useState(true);
+  const [genLandmarks, setGenLandmarks] = useState(true);
   // Joining a saved deck onto this one (deckjoin.js): which, which side, gap.
   const [joinId, setJoinId] = useState('');
   const [joinSide, setJoinSide] = useState('right');
@@ -6280,6 +6285,23 @@ export default function BattleMap({
       taken: [...(q ? Object.keys(q.contacts) : []), ...questTriggers.flatMap((t) => t.cells), ...trapCells,
         ...(ways ? ways.placed.flatMap((x) => [x.at, x.door].filter(Boolean)) : [])]
     });
+    /* FAR, HARD AND RECOGNISABLE (deckplaces.js), last, on the deck as it
+       now stands: the objective (when no quest laid its own) where it is far
+       from the way in and hard to get into, then a landmark in each room,
+       agreeing with the room's description when it has one. */
+    const allTriggers = [...described, ...questTriggers, ...traps, ...entryTriggers];
+    const laid = readMap({
+      cols: m.cols, rows: m.rows, theme: m.theme,
+      floor: paths ? paths.floor : ways ? ways.floor : out.floor,
+      doors: paths ? paths.doors : ways ? ways.doors : doorsQuest,
+      ground: paths ? paths.ground : m.ground,
+      markers: paths ? paths.markers : markersAfter, contacts: q ? q.contacts : {}, triggers: allTriggers,
+      start: startAt || (q ? q.start : ends ? ends.start : null)
+    });
+    const goal = !q && genObjective ? placeObjective(laid) : null;
+    const marks = genLandmarks
+      ? placeLandmarks(goal ? { ...laid, markers: goal.markers } : laid, { seed: out.seed, rooms: roomKindsFromTriggers(described) })
+      : null;
     patch({
       floor: paths ? paths.floor : ways ? ways.floor : out.floor,
       doors: paths ? paths.doors : ways ? ways.doors : doorsQuest,
@@ -6287,8 +6309,9 @@ export default function BattleMap({
       // Everything that was placed ON the old deck refers to squares that no
       // longer exist. Left behind, a crate sits in the void and a contact
       // pings from inside a wall, and a trap waits on squares that are wall.
-      cover: {}, props: [], hazards: {}, markers: paths ? paths.markers : markersAfter, contacts: {},
-      triggers: [...described, ...questTriggers, ...traps, ...entryTriggers],
+      cover: {}, props: marks ? marks.props.filter((pr) => pr.landmark) : [], hazards: {},
+      markers: goal ? goal.markers : paths ? paths.markers : markersAfter, contacts: {},
+      triggers: allTriggers,
       explored: {}, viewpoint: null, quest: null,
       ...(q ? { contacts: q.contacts, start: q.start, quest: q.quest } : ends ? { start: ends.start } : {}),
       ...(startAt ? { start: startAt } : {}),
@@ -6308,7 +6331,9 @@ export default function BattleMap({
       + (out.loops ? ` (${out.loops} way${out.loops === 1 ? '' : 's'} round added)` : '')
       + `, ${{ none: 'no', few: 'a few', many: 'many' }[genPaths]} unusual paths${odd ? `: ${odd}` : ''}.`
       + (paths && paths.placed.some((x) => x.kind === 'drop') ? ' The drop shaft leads nowhere yet: right-click it to choose the deck below.' : '')
-      + (ways && ways.placed.length ? ` ${waysText(ways.placed)} The party comes in by the airlock: pick another way in under Way in, or right-click it.` : '');
+      + (ways && ways.placed.length ? ` ${waysText(ways.placed)} The party comes in by the airlock: pick another way in under Way in, or right-click it.` : '')
+      + (goal ? ` The objective is ${goal.why}.` : '')
+      + (marks ? ` ${describeLandmarks(marks)}.` : '');
     setDeckMsg(remake + ' ' + (genQuest && !q
       ? 'This layout came out with too few rooms for a quest. Try another seed or a bigger grid.'
       : q ? `${q.quest.title}: the starting room, ${Object.keys(q.markers).length} marker${Object.keys(q.markers).length === 1 ? '' : 's'}, `
@@ -6349,6 +6374,30 @@ export default function BattleMap({
     patch(joined);
     setDeckMsg(`${other.name || 'The deck'} is joined on ${joinSide === 'below' ? 'below' : 'beside'} this one: ${joined.cols} \u00d7 ${joined.rows} squares, one deck.`
       + ' Its doors, markers, triggers and areas came with it. Undo takes it back off.');
+  };
+
+  /* FAR AND HARD (deckplaces.js): one more objective, where it is far from
+     the start and hard to get into, away from the objectives already here. */
+  const objectiveIt = () => {
+    if (!m.start) { setDeckMsg('Set the start first (or pick a way in): the objective is measured from where the party comes in.'); return; }
+    const have = Object.values(m.markers).filter((v) => v.type === 'objective').length;
+    const o = placeObjective(m, { label: have ? `Objective ${have + 1}` : 'Objective' });
+    if (!o) {
+      setDeckMsg(have ? 'No other room here is far and hard enough to be worth it: place it by hand with the Markers tool.'
+        : 'No room here is far from the start: draw more deck, or place it by hand with the Markers tool.');
+      return;
+    }
+    patch({ markers: o.markers });
+    setDeckMsg(`Objective placed at ${o.at}: ${o.why}.`);
+  };
+  /* LANDMARKS (deckplaces.js): one in each room and each long corridor, laid
+     again in place of the last ones. The GM's own props stay. */
+  const landmarksIt = () => {
+    const seed = genSeed.trim() || newSeed();
+    const l = placeLandmarks(m, { seed, rooms: roomKindsFromTriggers(m.triggers) });
+    if (!l.placed.length) { setDeckMsg(describeLandmarks(l)); return; }
+    patch({ props: l.props });
+    setDeckMsg(`${describeLandmarks(l)}. Laid again, they move; your own props stay. Undo takes them back.`);
   };
 
   /* A BOARDING ACTION (boarding.js), fought on this deck: the way in the
@@ -8572,6 +8621,14 @@ export default function BattleMap({
                 title={`Fight the ship's boarding action on this deck: opposed Command tests each round, first to ${BOARDING_TARGET} Degrees of Success, with each objective the party takes counted for its side.`}>
                 Start the boarding action
               </button>
+              <button type="button" className="rt-btn ghost" onClick={objectiveIt}
+                title="An objective where it is far from the start and hard to get into: behind a gate, where a secret door or a crawlway comes out, down a dead end. A second one goes as far from the first as the far and hard rooms allow.">
+                Place an objective
+              </button>
+              <button type="button" className="rt-btn ghost" onClick={landmarksIt}
+                title="A landmark in each room and each long corridor, from its ground and what the room was, no two alike, so the projected deck can be found your way round by eye. Now and then one is repeated on purpose.">
+                Add landmarks
+              </button>
               <button type="button" className="rt-btn ghost" onClick={arrivalsIt}
                 title="Lay up to six numbered enemy entry points where they would come from: crawlway ends, ways in, dead ends, away from the start.">
                 Lay entry points
@@ -8630,6 +8687,15 @@ export default function BattleMap({
             <label className="rt-bm-num" title="The main airlock by the start (alarmed), a boarding breach far from it, and a quiet maintenance hatch, on the deck's outer edge. Pick which one the party uses at the table.">
               <input type="checkbox" checked={genEntries} onChange={(e) => setGenEntries(e.target.checked)} />
               <span>Three ways in</span>
+            </label>
+            <label className="rt-bm-num" title={genQuest ? 'A quest lays its own objectives.' : 'An objective where it is far from the way in and hard to get into: behind a gate, where a secret door or a crawlway comes out, down a dead end.'}>
+              <input type="checkbox" checked={genObjective && !genQuest} disabled={Boolean(genQuest)}
+                onChange={(e) => setGenObjective(e.target.checked)} />
+              <span>Objective far and hard</span>
+            </label>
+            <label className="rt-bm-num" title="A landmark in each room, from its ground and what the room was, no two alike, so the projected deck can be found your way round by eye">
+              <input type="checkbox" checked={genLandmarks} onChange={(e) => setGenLandmarks(e.target.checked)} />
+              <span>Landmarks</span>
             </label>
           </div>
           {ownQuest && (() => {

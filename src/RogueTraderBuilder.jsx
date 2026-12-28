@@ -2076,6 +2076,7 @@ const CSS = `
 .rt-bm-roster h4{color:#ff8a65;}
 .rt-bm-roster-list{list-style:none;margin:6px 0;padding:0;display:flex;flex-direction:column;gap:4px;font-size:13px;}
 .rt-bm-roster-list li{display:flex;flex-wrap:wrap;align-items:center;gap:6px;}
+.rt-bm-roster-table{font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.04em;padding:1px 6px;border-radius:9px;background:#fff;color:#0b0e14;}
 .rt-bm-quest-brief{margin:6px 0;font-size:14px;font-style:italic;}
 .rt-bm-quest-goals{list-style:none;margin:6px 0;padding:0;display:flex;flex-wrap:wrap;gap:4px 14px;}
 .rt-bm-sprung{margin:8px 0;padding:10px 14px;border:1px solid rgba(200,140,255,.6);background:rgba(40,16,60,.85);

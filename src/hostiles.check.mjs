@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readMap, cellKey, seenFrom } from './battlemap.js';
 import {
   gatherGroups, hearNoise, rosterSees, rosterTurn, patrolFor, setGroupState, hurtGroup, releaseGroup, setGroup,
-  setIntelligence, routeFor, doorCost, describeRoster, membersOf, AI_CALL_EVERY, AI_CALLS_MAX
+  setIntelligence, routeFor, doorCost, describeRoster, membersOf, backToHidden, placeModels, AI_CALL_EVERY, AI_CALLS_MAX
 } from './hostiles.js';
 
 /* The party in room A watches the west corridor through its open west door.
@@ -79,11 +79,19 @@ assert.equal(m.roster.groups.find((x) => x.id === brood.id).state, 'hunting', 'a
   assert.match(t.report.join(' '), /round the way the party cannot see/);
   assert.match(t.report.join(' '), /opening 1 door/);
   const at = membersOf(after, beast.id);
-  assert.equal(at.length, 2);
-  assert.ok(at.every((k) => after.floor[k] && !after.doors[k] || k === '8,2'));
-  assert.ok(at.some((k) => ['8,3', '7,4', '9,4', '8,5'].includes(k)), `at the party: ${at}`);
-  assert.ok(at.filter((k) => seen.has(k)).every((k) => after.contacts[k].state === 'seen'), 'what comes into sight is seen');
+  assert.deepEqual(at, ['8,1', '8,2'], 'they stop in the north doorway, the first square the party sees');
+  // In sight, they are miniatures on the table: the GM is told where.
+  const grp = after.roster.groups.find((x) => x.id === beast.id);
+  assert.equal(grp.onTable, true);
+  assert.equal(grp.state, 'engaged');
+  assert.ok(at.every((k) => after.contacts[k].state === 'seen'), 'the models go down together');
+  assert.match(t.report.join(' '), /#1 Beastman: comes into sight: put 2 miniatures at 8,1 and 8,2\./);
   assert.equal(after.roster.turn, 1);
+  // From then on the roster leaves them be: the GM moves the models.
+  const next = rosterTurn(after);
+  assert.deepEqual(membersOf(readMap({ ...after, ...next.patch }), beast.id), at);
+  assert.equal(next.report[next.report.length - 1], 'On the table, yours to move: #1 Beastman.');
+  assert.match(describeRoster(after.roster), /1 on the table$/);
   // With nobody watching, the short way: down the west corridor, the north door left shut.
   const blind = rosterTurn(readMap({ ...only, viewpoint: null }));
   assert.equal(blind.patch.doors['8,2'].state, 'closed');
@@ -92,7 +100,9 @@ assert.equal(m.roster.groups.find((x) => x.id === brood.id).state, 'hunting', 'a
   const jam = readMap({ ...only, doors: { ...doors, '8,2': { kind: 'bulkhead', state: 'closed', jammer: true } } });
   const viaWest = rosterTurn(jam);
   assert.equal(viaWest.patch.doors['8,2'].state, 'closed');
-  assert.ok(membersOf(readMap({ ...jam, ...viaWest.patch }), beast.id).some((k) => ['7,4', '6,4', '5,4', '4,4'].includes(k)));
+  const west = readMap({ ...jam, ...viaWest.patch });
+  assert.ok(membersOf(west, beast.id).some((k) => seen.has(k) && (k.startsWith('1,') || k.endsWith(',4'))), 'into sight down the west corridor');
+  assert.equal(west.roster.groups[0].onTable, true);
   // A locked door is forced (a noise), unless the intelligence opens it.
   const locked = readMap({ ...only, doors: { ...doors, '5,4': { kind: 'bulkhead', state: 'jammed' }, '8,2': { kind: 'bulkhead', state: 'jammed' } } });
   assert.match(rosterTurn(locked).report.join(' '), /forcing 1 locked door \(a noise\)/);
@@ -102,29 +112,34 @@ assert.equal(m.roster.groups.find((x) => x.id === brood.id).state, 'hunting', 'a
   assert.match(tr.report[0], /^The abominable intelligence opens \d+ doors? toward the party\.$/);
 }
 
-// SIGHT: a guard that the party walks into view of is engaged.
+// SIGHT: a guard the party walks into view of goes on the table, and the
+// roster leaves it be until the GM hands it back.
 {
   const quiet = readMap({ ...base, contacts: g.contacts, roster: g.roster, viewpoint: { x: 2, y: 4 } });
   const moved = rosterSees(quiet, { ...quiet, viewpoint: { x: 1, y: 4 } });
   // From 1,4 the party looks up the x = 1 corridor at the Beastmen.
   assert.ok(seenFrom(quiet, { x: 1, y: 4 }).has('1,1'));
   assert.equal(moved.fired.length, 1);
-  assert.equal(moved.map.roster.groups.find((x) => x.id === beast.id).state, 'engaged');
-  assert.match(moved.fired[0].note, /^Has the party in sight/);
-  // A group that fights at range holds and fires.
-  const shooters = readMap({ ...moved.map, ...setGroup(moved.map, beast.id, { close: false }) });
-  assert.match(rosterTurn(shooters).report.join(' '), /holds and fires/);
-  // Up close they charge, and stop beside the party.
+  const grp = moved.map.roster.groups.find((x) => x.id === beast.id);
+  assert.deepEqual([grp.state, grp.onTable], ['engaged', true]);
+  assert.equal(moved.fired[0].note, 'Comes into sight: put 2 miniatures at 1,1 and 1,2. From here you move them on the table.');
+  assert.ok(membersOf(moved.map, beast.id).every((k) => moved.map.contacts[k].state === 'seen'));
+  // Seen again, nothing new is said.
+  assert.equal(rosterSees(moved.map, { ...moved.map, viewpoint: { x: 1, y: 3 } }).fired.length, 0);
+  // The roster does not move what is on the table.
   const t = rosterTurn(moved.map);
-  const after = readMap({ ...moved.map, ...t.patch });
-  assert.ok(membersOf(after, beast.id).some((k) => k === '1,3' || k === '2,4' || k === '1,5'), 'beside the party');
-  assert.match(t.report.join(' '), /at the party, in melee/);
-  // Walked out of sight again, a seen contact is lost from view.
-  const gone = readMap({ ...after, contacts: Object.fromEntries(Object.entries(after.contacts).map(([k, c]) => [k, { ...c, state: 'seen' }])),
-    viewpoint: { x: 14, y: 4 }, roster: { ...after.roster, groups: after.roster.groups.map((x) => (x.id === beast.id ? { ...x, state: 'hunting', goal: '3,1' } : x)) } });
-  const t2 = rosterTurn(gone);
-  const lost = readMap({ ...gone, ...t2.patch });
-  assert.ok(membersOf(lost, beast.id).every((k) => lost.contacts[k].state === 'hidden'));
+  assert.deepEqual(membersOf(readMap({ ...moved.map, ...t.patch }), beast.id), ['1,1', '1,2']);
+  // Lost from sight, handed back: hidden again, and after the party.
+  const lost = readMap({ ...moved.map, viewpoint: { x: 8, y: 4 } });
+  const back = readMap({ ...lost, ...backToHidden(lost, beast.id) });
+  const bg = back.roster.groups.find((x) => x.id === beast.id);
+  assert.deepEqual([bg.onTable, bg.state, bg.goal], [false, 'hunting', '8,4']);
+  assert.ok(membersOf(back, beast.id).every((k) => back.contacts[k].state === 'hidden'));
+  const t2 = rosterTurn(back);
+  assert.notDeepEqual(membersOf(readMap({ ...back, ...t2.patch }), beast.id), ['1,1', '1,2'], 'tracked again');
+  // How a group fights only changes its pace unseen.
+  assert.equal(setGroup(moved.map, beast.id, { close: false }).roster.groups.find((x) => x.id === beast.id).close, false);
+  assert.equal(placeModels(['3,4']), 'put a miniature at 3,4');
 }
 
 // PATROL: a round of rooms, walked at a Half Move.

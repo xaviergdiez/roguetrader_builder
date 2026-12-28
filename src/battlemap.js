@@ -588,7 +588,10 @@ export function readRoster(v) {
       leg: n(g.leg, 0, 5, 0),
       close: g.close !== false,
       crawls: g.crawls === true,
-      ab: n(g.ab, 1, 9, 3)
+      ab: n(g.ab, 1, 9, 3),
+      // In sight, it is miniatures on the table, moved by hand: the roster
+      // leaves it be until the GM hands it back.
+      onTable: g.onTable === true
     }));
   const ai = v.ai && typeof v.ai === 'object' ? v.ai : {};
   return {

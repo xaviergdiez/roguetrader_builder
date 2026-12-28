@@ -9,13 +9,18 @@
      hunting   runs (AB x 6 metres) to what it heard, by the route the party
                cannot see where there is one, so a loop brings it in from
                behind; finding nothing there, it guards that room
-     engaged   has the party in sight and goes for them: a Charge (AB x 3)
-               to close, or, if it fights at range, it holds where it can
-               see them and moves up (AB x 2) only when it cannot
+     engaged   knows where the party is and goes for them, unseen: a Charge
+               (AB x 3), or a Full Move (AB x 2) for a group that fights
+               at range. Coming into sight, it stops there, on the table
 
-   A group is a set of CONTACTS (battlemap.js), each with the group's id:
-   the table still sees only what the contacts show, hidden, pinged or seen,
-   and a contact that walks out of the party's sight is lost from view.
+   A group is a set of CONTACTS (battlemap.js), each with the group's id.
+   While the party cannot see it, the roster moves it, and the table sees
+   only what its contacts show (nothing, or an auspex ping). The moment it
+   comes into sight it is MINIATURES ON THE TABLE: its contacts are seen,
+   the GM is told how many models to put down and where, and from then on
+   the models are moved by hand in the fight; the roster leaves the group
+   be. When the party loses it again, the GM hands it back (backToHidden)
+   and the roster tracks it unseen from where its contacts stand.
 
    Hostiles open doors as they come (the design directives): shut doors and
    secret doors (it is their ship) cost a step, a locked door is forced, at
@@ -303,15 +308,46 @@ export function rosterSees(prevMap, nextMap) {
   const seen = seenFrom(next, vp);
   const party = cellKey(vp.x, vp.y);
   const fired = [];
+  let contacts = next.contacts;
   const groups = next.roster.groups.map((g) => {
-    if (g.state === 'engaged') return { ...g, goal: party };
-    if (!membersOf(next, g.id).some((k) => seen.has(k))) return g;
+    if (g.onTable) return g;
+    const ks = membersOf(next, g.id);
+    if (!ks.some((k) => seen.has(k))) return g.state === 'engaged' ? { ...g, goal: party } : g;
+    contacts = seenAll(contacts, ks);
     fired.push({ id: `rs${g.id}${Date.now().toString(36)}`, name: `#${g.n} ${g.name}`, chosen: true,
-      note: `${g.state === 'asleep' ? 'Wakes: the party is in its sight' : 'Has the party in sight'}. It comes for them${g.close ? '' : ', shooting from where it stands'}.` });
-    return { ...g, state: 'engaged', goal: party, why: 'has the party in sight' };
+      note: `${g.state === 'asleep' ? 'Wakes, and comes' : 'Comes'} into sight: ${placeModels(ks)}. From here you move them on the table.` });
+    return { ...g, state: 'engaged', goal: party, why: 'in sight: miniatures on the table', onTable: true };
   });
   if (!fired.length) return { map: next, fired };
-  return { map: readMap({ ...next, roster: { ...next.roster, groups } }), fired };
+  return { map: readMap({ ...next, contacts, roster: { ...next.roster, groups } }), fired };
+}
+
+// Every contact of a group seen at once: the models go down together.
+function seenAll(contacts, keys) {
+  const out = { ...contacts };
+  for (const k of keys) if (out[k]) out[k] = { ...out[k], state: 'seen' };
+  return out;
+}
+// "put 3 miniatures at 12,4, 12,5 and 13,4"
+export function placeModels(keys) {
+  const at = keys.slice().sort();
+  const list = at.length > 1 ? `${at.slice(0, -1).join(', ')} and ${at[at.length - 1]}` : at[0];
+  return `put ${at.length === 1 ? 'a miniature' : `${at.length} miniatures`} at ${list}`;
+}
+
+/* OUT OF SIGHT AGAIN: the GM hands a group on the table back to the roster.
+   Its contacts (where the GM left them, so move them to where the models
+   were last seen first) go hidden, and it hunts where the party is. */
+export function backToHidden(map, id) {
+  const m = readMap(map);
+  if (!m.roster) return null;
+  const ks = membersOf(m, id);
+  const contacts = { ...m.contacts };
+  for (const k of ks) contacts[k] = { ...contacts[k], state: 'hidden' };
+  const party = m.viewpoint ? cellKey(m.viewpoint.x, m.viewpoint.y) : null;
+  return { contacts, roster: { ...m.roster, groups: m.roster.groups.map((g) => (g.id !== id ? g : {
+    ...g, onTable: false, state: party ? 'hunting' : 'guard', goal: party, why: party ? 'out of sight, after the party' : 'out of sight'
+  })) } };
 }
 
 /* The GM's hand on a group: a new state (hunting heads for the party, or
@@ -385,13 +421,16 @@ export function rosterTurn(map) {
     report.push(`#${g.n} ${g.name}: none left.`);
     return false;
   });
+  const onTable = (g, ks, how) => {
+    for (const k of ks) if (contacts[k]) contacts[k] = { ...contacts[k], state: 'seen' };
+    Object.assign(g, { state: 'engaged', goal: party, why: 'in sight: miniatures on the table', onTable: true });
+    report.push(`#${g.n} ${g.name}: ${how}: ${placeModels(ks)}.`);
+  };
   for (const g of groups) {
-    if (!party) break;
-    if (g.state !== 'engaged' && memberKeys(g.id).some((k) => seen.has(k))) {
-      report.push(`#${g.n} ${g.name}: ${g.state === 'asleep' ? 'wakes, the party in sight' : 'sees the party'}.`);
-      Object.assign(g, { state: 'engaged', why: 'has the party in sight' });
-    }
-    if (g.state === 'engaged') g.goal = party;
+    if (!party || g.onTable) continue;
+    const ks = memberKeys(g.id);
+    if (ks.some((k) => seen.has(k))) onTable(g, ks, g.state === 'asleep' ? 'wakes, in sight' : 'in sight');
+    else if (g.state === 'engaged') g.goal = party;
   }
 
   // 2. The intelligence works its doors and lifts.
@@ -443,20 +482,16 @@ export function rosterTurn(map) {
     }
   }
 
-  // 3. Every group moves at its pace, in number order.
+  // 3. Every group out of sight moves at its pace, in number order. Those on
+  //    the table are miniatures now, moved by hand.
   for (const g of groups.slice().sort((a, b) => a.n - b.n)) {
     const members = memberKeys(g.id);
-    if (!members.length || g.state === 'asleep' || g.state === 'guard') continue;
+    if (!members.length || g.onTable || g.state === 'asleep' || g.state === 'guard') continue;
     if (g.state === 'patrol') {
       if (!g.patrol.length) { g.state = 'guard'; continue; }
       g.goal = g.patrol[g.leg % g.patrol.length];
     }
     if (!g.goal || !m.floor[g.goal]) { g.state = 'guard'; g.goal = null; continue; }
-    // Shooters with the party in sight hold where they are.
-    if (g.state === 'engaged' && !g.close && members.some((k) => seen.has(k))) {
-      report.push(`#${g.n} ${g.name}: holds and fires.`);
-      continue;
-    }
     const pace = g.state === 'patrol' ? PACE.patrol : g.state === 'hunting' ? PACE.run : g.close ? PACE.charge : PACE.advance;
     const budget = Math.max(1, Math.floor((g.ab * pace.times) / mps));
     const lead = leaderOf(members, g.goal);
@@ -470,10 +505,11 @@ export function rosterTurn(map) {
       if (hid && costOf(hid) <= costOf(r) * DETOUR_MAX && hid.some((s, i) => !r[i] || r[i].k !== s.k)) { r = hid; round = true; }
     }
     if (!r) { report.push(`#${g.n} ${g.name}: has no way to ${g.goal}.`); continue; }
-    // Walk it: stop short of the party and of other hostiles' squares.
+    // Walk it: stop short of the party and of other hostiles' squares, and
+    // at the first square the party can see: there it comes into view.
     let spent = 0;
     const trail = [];
-    let openedHere = 0, forcedHere = 0;
+    let openedHere = 0, forcedHere = 0, appeared = false;
     for (const s of r) {
       if (s.k === party || others.has(s.k) && s === r[r.length - 1]) break;
       if (spent + s.c > budget) break;
@@ -484,6 +520,7 @@ export function rosterTurn(map) {
         if (d.state === 'jammed' && !(ai.on && ai.awake)) forcedHere++; else openedHere++;
         doors[s.k] = { ...d, state: 'open' };
       }
+      if (seen.has(s.k)) { appeared = true; break; }
     }
     // Where the group ends: the leader where the walk stopped, the rest on
     // the squares behind it, off doors and off anyone else.
@@ -506,13 +543,7 @@ export function rosterTurn(map) {
     }
     const moving = members.map((k) => contacts[k]);
     for (const k of members) delete contacts[k];
-    placed.forEach((k, i) => {
-      const c = moving[i];
-      if (!c) return;
-      // In the party's sight it is seen; out of it, a seen thing is lost.
-      const state = seen.has(k) ? 'seen' : c.state === 'seen' ? 'hidden' : c.state;
-      contacts[k] = { ...c, state };
-    });
+    placed.forEach((k, i) => { if (moving[i]) contacts[k] = moving[i]; });
     // Anyone without a square (a corridor too full) stays where it was.
     for (let i = placed.length; i < moving.length; i++) contacts[members[i]] = moving[i];
     const left = r.slice(trail.length);
@@ -538,7 +569,11 @@ export function rosterTurn(map) {
       bits.push(turns <= 1 ? 'there next turn' : `${turns} turns away`);
     }
     report.push(`#${g.n} ${g.name} (${groupStateById(g.state).name.toLowerCase()}): ${bits.join(', ')}.`);
+    if (appeared || (party && placed.some((k) => seen.has(k)))) onTable(g, memberKeys(g.id), 'comes into sight');
   }
+  // Those already on the table, named once a turn: theirs is the GM's hand.
+  const held = groups.filter((g) => g.onTable && m.roster.groups.some((x) => x.id === g.id && x.onTable));
+  if (held.length) report.push(`On the table, yours to move: ${held.map((g) => `#${g.n} ${g.name}`).join(', ')}.`);
   return {
     patch: { contacts, doors, roster: { ...m.roster, turn, groups, ai, log: report.slice(-20) } },
     report
@@ -551,6 +586,8 @@ export function describeRoster(r) {
   const by = new Map();
   for (const g of r.groups) by.set(g.state, (by.get(g.state) || 0) + 1);
   const parts = GROUP_STATES.filter((s) => by.has(s.id)).map((s) => `${by.get(s.id)} ${s.name.toLowerCase()}`);
+  const table = r.groups.filter((g) => g.onTable).length;
   return `Turn ${r.turn} \u00b7 ${r.groups.length} group${r.groups.length === 1 ? '' : 's'}: ${parts.join(', ')}`
+    + (table ? ` \u00b7 ${table} on the table` : '')
     + (r.ai.on ? ` \u00b7 ${r.ai.name} ${r.ai.awake ? 'awake' : 'dormant'}` : '');
 }

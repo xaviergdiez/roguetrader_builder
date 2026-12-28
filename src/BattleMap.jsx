@@ -87,7 +87,7 @@ import { FURNITURE, FURNITURE_GROUPS, furnitureById, layFurniture } from './furn
 import { placeObjective, placeLandmarks, describeLandmarks, roomKindsFromTriggers } from './deckplaces.js';
 import {
   GROUP_STATES, groupStateById, gatherGroups, hearNoise, rosterSees, rosterTurn, patrolFor, setGroupState, hurtGroup,
-  releaseGroup, setGroup, setIntelligence, describeRoster, membersOf
+  releaseGroup, setGroup, setIntelligence, describeRoster, membersOf, backToHidden
 } from './hostiles.js';
 import { BOARDING_METHODS, boardingMethodById, startBoarding, boardingObjectives, holdObjective, resolveBoardingRound, withdrawBoarding, boardingStanding, BOARDING_TARGET } from './boarding.js';
 import { doorsOfRoom, controlDoors, workControl, setJammer, nearestHazard, turnValve, CONTROL_ACTS, WORKED_KINDS } from './controls.js';
@@ -5261,7 +5261,7 @@ export default function BattleMap({
         if (!ks.length) continue;
         const [lx, ly] = ks[0].split(',').map(Number);
         const col = COLOUR[g.state] || '#ffb74d';
-        if (g.goal && (g.state === 'hunting' || g.state === 'patrol' || g.state === 'engaged')) {
+        if (g.goal && !g.onTable && (g.state === 'hunting' || g.state === 'patrol' || g.state === 'engaged')) {
           const [gx, gy] = g.goal.split(',').map(Number);
           ctx.save();
           ctx.setLineDash([px * 0.15, px * 0.12]);
@@ -5274,6 +5274,11 @@ export default function BattleMap({
         ctx.beginPath(); ctx.arc(bx, by, br, 0, Math.PI * 2);
         ctx.fillStyle = col; ctx.fill();
         ctx.strokeStyle = '#0b0e14'; ctx.lineWidth = 1.5; ctx.stroke();
+        // On the table (miniatures, moved by hand): a white ring.
+        if (g.onTable) {
+          ctx.beginPath(); ctx.arc(bx, by, br + 2.5, 0, Math.PI * 2);
+          ctx.strokeStyle = '#fff'; ctx.lineWidth = 2; ctx.stroke();
+        }
         ctx.fillStyle = '#0b0e14';
         ctx.font = `800 ${Math.max(8, Math.round(br * 1.2))}px system-ui, sans-serif`;
         ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
@@ -8610,7 +8615,7 @@ export default function BattleMap({
               </select>
             </label>
             <label className="rt-bm-num"
-              title={genStyle === 'caverns' ? 'Caverns are left as they grow: no corridors are cut through the rock. Xander this deck can still add ways round.'
+              title={genStyle === 'caverns' ? 'Caverns are left as they grow: no corridors are cut through the rock. Add ways round can still join them.'
                 : LOOP_LEVELS.find((l) => l.id === genLoops).note}>
               <span>Loops</span>
               <select value={genStyle === 'caverns' ? 'none' : genLoops} aria-label="Loops"
@@ -8682,14 +8687,38 @@ export default function BattleMap({
               </select>
             </label>
               )}
+              <span className="rt-bm-hint" style={{ margin: 0 }}
+                title="Tools that make a deck worth exploring: ways round so it is not a straight line, more than one way in, unusual paths, an objective that is far and hard to reach, and landmarks to find your way by.">
+                <b>Living deck:</b>
+              </span>
               <button type="button" className="rt-btn ghost" onClick={xanderIt}
                 title="Add a few ways round to the deck as it is: places near on the deck and far by the way round are joined, dead ends first. Nothing that is there moves.">
-                Xander this deck
+                Add ways round
               </button>
               <label className="rt-bm-num" title="One of the new ways ends in a secret door: a wall to the table until it is found.">
                 <input type="checkbox" checked={xanderSecret} onChange={(e) => setXanderSecret(e.target.checked)} />
                 <span>one behind a secret door</span>
               </label>
+              <button type="button" className="rt-btn ghost" onClick={entriesIt}
+                title="Add the ways in this deck lacks: a main airlock, a boarding breach and a maintenance hatch on its outer edge.">
+                Add ways in
+              </button>
+              <button type="button" className="rt-btn ghost" onClick={pathsIt}
+                title="Add secret doors, crawlways, viewports, rockfalls and a drop shaft to the deck as it is, by the Layout's share. None of them is ever the only way anywhere.">
+                Add unusual paths
+              </button>
+              <button type="button" className="rt-btn ghost" onClick={objectiveIt}
+                title="An objective where it is far from the start and hard to get into: behind a gate, where a secret door or a crawlway comes out, down a dead end. A second one goes as far from the first as the far and hard rooms allow.">
+                Place an objective
+              </button>
+              <button type="button" className="rt-btn ghost" onClick={landmarksIt}
+                title="A landmark in each room and each long corridor, from its ground and what the room was, no two alike, so the projected deck can be found your way round by eye. Now and then one is repeated on purpose.">
+                Add landmarks
+              </button>
+              <button type="button" className="rt-btn ghost" onClick={arrivalsIt}
+                title="Lay up to six numbered enemy entry points where they would come from: crawlway ends, ways in, dead ends, away from the start.">
+                Lay entry points
+              </button>
               <label className="rt-bm-num" title={boardingMethodById(boardMethod).note}>
                 <span>Boarding</span>
                 <select aria-label="Boarding method" value={boardMethod} onChange={(e) => setBoardMethod(e.target.value)}>
@@ -8706,26 +8735,6 @@ export default function BattleMap({
               <button type="button" className="rt-btn ghost" onClick={boardIt}
                 title={`Fight the ship's boarding action on this deck: opposed Command tests each round, first to ${BOARDING_TARGET} Degrees of Success, with each objective the party takes counted for its side.`}>
                 Start the boarding action
-              </button>
-              <button type="button" className="rt-btn ghost" onClick={objectiveIt}
-                title="An objective where it is far from the start and hard to get into: behind a gate, where a secret door or a crawlway comes out, down a dead end. A second one goes as far from the first as the far and hard rooms allow.">
-                Place an objective
-              </button>
-              <button type="button" className="rt-btn ghost" onClick={landmarksIt}
-                title="A landmark in each room and each long corridor, from its ground and what the room was, no two alike, so the projected deck can be found your way round by eye. Now and then one is repeated on purpose.">
-                Add landmarks
-              </button>
-              <button type="button" className="rt-btn ghost" onClick={arrivalsIt}
-                title="Lay up to six numbered enemy entry points where they would come from: crawlway ends, ways in, dead ends, away from the start.">
-                Lay entry points
-              </button>
-              <button type="button" className="rt-btn ghost" onClick={entriesIt}
-                title="Add the ways in this deck lacks: a main airlock, a boarding breach and a maintenance hatch on its outer edge.">
-                Add ways in
-              </button>
-              <button type="button" className="rt-btn ghost" onClick={pathsIt}
-                title="Add secret doors, crawlways, viewports, rockfalls and a drop shaft to the deck as it is, by the Layout's share. None of them is ever the only way anywhere.">
-                Add unusual paths
               </button>
             </div>
           )}
@@ -9880,7 +9889,7 @@ export default function BattleMap({
                 )}
                 {r && r.groups.length > 0 && (
                   <button type="button" className="rt-btn" onClick={turnIt}
-                    title="One turn: who sees the party, what the intelligence does, then every group moves at its pace (Half Move patrolling, Run hunting, Charge engaged), opening doors as it comes. One undo takes it back.">
+                    title="One turn: who sees the party, what the intelligence does, then every group out of sight moves at its pace (Half Move patrolling, Run hunting, Charge engaged), opening doors as it comes. A group that comes into sight stops there: you are told where to put its miniatures, and from then on you move them. One undo takes it back.">
                     Hostiles move (turn {r.turn + 1})
                   </button>
                 )}
@@ -9902,6 +9911,13 @@ export default function BattleMap({
                     return (
                       <li key={g.id}>
                         <b>#{g.n} {g.name}</b>{n > 1 ? ` ×${n}` : ''}
+                        {g.onTable && (<>
+                          <span className="rt-bm-roster-table" title="In sight: these are miniatures on the table now, and you move them. The roster leaves them be.">on the table</span>
+                          <button type="button" className="rt-btn ghost" onClick={() => patch(backToHidden(m, g.id))}
+                            title="The party has lost sight of them: move their contacts to where the models were last seen first (Contacts tool), then hand them back and the roster tracks them unseen.">
+                            Out of sight: track again
+                          </button>
+                        </>)}
                         <select aria-label={`Group ${g.n} state`} value={g.state} title={groupStateById(g.state).note}
                           onChange={(e) => {
                             if (e.target.value === 'patrol') {
@@ -9933,7 +9949,7 @@ export default function BattleMap({
                   {r.log.map((line, i) => <li key={i}>{line}</li>)}
                 </ol>
               )}
-              {!r && <p className="rt-bm-hint">Gather the deck's contacts into groups and they move between turns: patrolling, answering noises, and coming round the long way when they can.</p>}
+              {!r && <p className="rt-bm-hint">Gather the deck's contacts into groups and the roster moves them unseen between turns: patrolling, answering noises, and coming round the long way when they can. When one comes into sight, it tells you where to put the miniatures, and from then on you move them on the table.</p>}
             </>)}
           </div>
         );

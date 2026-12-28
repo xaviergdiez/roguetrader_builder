@@ -5,11 +5,12 @@
    awareness.js has it), and the GM is told which camera saw them.
 
    A tripped camera stays tripped until the GM re-arms it, so the alarm goes
-   once a camera, not once a step. A camera switched off, by a click in play,
+   once a camera, not once a step. The alarm also sends the hostile roster's
+   groups within earshot hunting, and wakes the deck's intelligence. A camera switched off, by a click in play,
    a terminal's defence grid or the GM, sees nothing. Pure: see
    cameras.check.mjs. */
 import { readMap, cellKey, parseKey, cameraCells } from './battlemap.js';
-import { noisePing } from './awareness.js';
+import { hearNoise } from './hostiles.js';
 
 export function camerasSpotting(prevMap, nextMap) {
   const next = readMap(nextMap);
@@ -27,12 +28,17 @@ export function camerasSpotting(prevMap, nextMap) {
   if (!seen.length) return { map: next, fired: [] };
   const markers = { ...next.markers };
   for (const k of seen) markers[k] = { ...markers[k], tripped: true };
-  const map = readMap({ ...next, markers, contacts: noisePing({ ...next, markers }, vp, 'explosion') });
+  let map = readMap({ ...next, markers, ...hearNoise({ ...next, markers }, vp, 'explosion') });
+  // The deck's intelligence, if it has one, wakes to the alarm (hostiles.js).
+  const ai = map.roster && map.roster.ai;
+  const woke = Boolean(ai && ai.on && !ai.awake);
+  if (woke) map = readMap({ ...map, roster: { ...map.roster, ai: { ...ai, awake: true } } });
   const fired = seen.map((k) => ({
     id: 'cam' + k.replace(',', 'x') + Date.now().toString(36),
     name: next.markers[k].label || 'Security camera',
     chosen: true,
     note: `The camera at ${k.replace(',', ', ')} sees the party at ${at.replace(',', ', ')}. Alarm: everything within earshot knows where they are. Switch the cameras off at a terminal, or shoot this one out.`
+      + (woke ? ` ${ai.name} wakes: from now on it works the doors and the lifts against them.` : '')
   }));
   return { map, fired };
 }

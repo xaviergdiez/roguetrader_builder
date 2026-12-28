@@ -72,7 +72,7 @@ import {
   readCustomQuests, saveCustomQuest, dropCustomQuest, blankCustomQuest, readCustomQuest
 } from './missions.js';
 import { SITUATION_MODIFIERS, GROUND_CONDITIONS } from './groundcombat.js';
-import { NOISE, noiseById, noisePing } from './awareness.js';
+import { NOISE, noiseById } from './awareness.js';
 import { GEAR, gearInfo } from './gear.js';
 import { shrinkToDataUrl, prepareTexture } from './imageshrink.js';
 import { centreCrop, cropRect, dragBy, zoomTo, scaleBounds } from './texturecrop.js';
@@ -85,6 +85,10 @@ import { camerasSpotting } from './cameras.js';
 import { arrivalPoints, rollArrival, layArrivals, ARRIVALS_MAX } from './arrivals.js';
 import { FURNITURE, FURNITURE_GROUPS, furnitureById, layFurniture } from './furniture.js';
 import { placeObjective, placeLandmarks, describeLandmarks, roomKindsFromTriggers } from './deckplaces.js';
+import {
+  GROUP_STATES, groupStateById, gatherGroups, hearNoise, rosterSees, rosterTurn, patrolFor, setGroupState, hurtGroup,
+  releaseGroup, setGroup, setIntelligence, describeRoster, membersOf
+} from './hostiles.js';
 import { BOARDING_METHODS, boardingMethodById, startBoarding, boardingObjectives, holdObjective, resolveBoardingRound, withdrawBoarding, boardingStanding, BOARDING_TARGET } from './boarding.js';
 import { doorsOfRoom, controlDoors, workControl, setJammer, nearestHazard, turnValve, CONTROL_ACTS, WORKED_KINDS } from './controls.js';
 import {
@@ -1884,6 +1888,7 @@ export default function BattleMap({
   const [boardOpen, setBoardOpen] = useState(true);
   const [boardA, setBoardA] = useState('');
   const [boardD, setBoardD] = useState('');
+  const [rosterOpen, setRosterOpen] = useState(true);
   const [genSeed, setGenSeed] = useState('');
   // Held as text, not numbers: a half-typed "1" on the way to "120" must not
   // be read as a grid of one and clamp the box out from under the typing.
@@ -2136,6 +2141,12 @@ export default function BattleMap({
       && Object.values(merged.markers || {}).some((v) => v.type === 'camera' && v.state === 'active' && !v.tripped)) {
       const c = camerasSpotting(m, merged);
       if (c.fired.length) { merged = c.map; told.push(...c.fired); }
+    }
+    // THE HOSTILE ROSTER (hostiles.js): a group the party has just come into
+    // the sight of goes for them.
+    if (tabRef.current === 'play' && merged.roster && merged.viewpoint) {
+      const r = rosterSees(m, merged);
+      if (r.fired.length) { merged = r.map; told.push(...r.fired); }
     }
     // HAZARDS THAT MEET (combineHazards): fire reaching a slick, a current
     // reaching water, worked out as soon as they touch, and told.
@@ -3055,7 +3066,7 @@ export default function BattleMap({
       tell('Door control', 'The panel lights, and works nothing: no door is wired to it. Right-click it to pick its doors.');
       return;
     }
-    if (r.patch) patch({ ...r.patch, contacts: noisePing(m, pos, 'door') });
+    if (r.patch) patch({ ...r.patch, ...hearNoise(m, pos, 'door') });
     const what = { open: 'open', close: 'shut', lock: 'lock', unlock: 'unlock' }[r.act];
     tell('Door control', (r.worked ? `${r.worked} door${r.worked === 1 ? '' : 's'} ${what === 'open' ? 'grind open' : what === 'shut' ? 'slam shut' : what === 'lock' ? 'shut and lock' : 'unlock'}.` : 'Nothing moves.')
       + (r.held ? ` ${r.held} held by a jammer.` : ''));
@@ -3082,13 +3093,13 @@ export default function BattleMap({
         yes: 'Blow it'
       })) return;
       const p = playDoor(m, pos, 'open');
-      if (p && p.doors) patch({ ...p, contacts: noisePing(m, pos, 'explosion') });
+      if (p && p.doors) patch({ ...p, ...hearNoise(m, pos, 'explosion') });
       return;
     }
     const p = playDoor(m, pos, to);
     if (!p || !p.doors) return;
     const opened = p.doors[cellKey(pos.x, pos.y)].state === 'open';
-    patch(opened ? { ...p, contacts: noisePing(m, pos, 'door') } : p);
+    patch(opened ? { ...p, ...hearNoise(m, pos, 'door') } : p);
   };
 
   // The effect that opens the right-click menu is bound once, so it reads the
@@ -3248,7 +3259,7 @@ export default function BattleMap({
       // Opening a door is a noise: anything hidden within earshot comes up
       // on the scope as a ping, without saying what it is.
       const opened = doors[k].state === 'open' && !(here && here.state === 'open');
-      patch(opened ? { doors, contacts: noisePing(m, pos, 'door') } : { doors });
+      patch(opened ? { doors, ...hearNoise(m, pos, 'door') } : { doors });
       return;
     }
     if (mode === 'cover' && coverType !== 'wall') {
@@ -3274,7 +3285,7 @@ export default function BattleMap({
       return;
     }
     if (mode === 'noise') {
-      patch({ contacts: noisePing(m, pos, noiseKind) });
+      patch({ ...hearNoise(m, pos, noiseKind) });
       return;
     }
     /* TRIGGER ZONES. Played, a click on a zone springs it by hand. Built, a
@@ -3392,7 +3403,7 @@ export default function BattleMap({
         if (!r) { tell('Lever', 'It moves, but works nothing: no gate is linked to it. Right-click it to link one.'); return; }
         if (r.stuck) { tell('Lever', 'It moves, and the gate does not: something has jammed it. Strength (-20) to force the bars.'); return; }
         const { gate, raised, ...p } = r;
-        patch({ ...p, contacts: noisePing(m, gate, 'door') });
+        patch({ ...p, ...hearNoise(m, gate, 'door') });
         tell('Lever', raised ? 'Chains rattle and the gate grinds up. The way is open.' : 'The gate crashes down.');
         return;
       }
@@ -5239,6 +5250,37 @@ export default function BattleMap({
       ctx.textAlign = 'center';
       ctx.fillText(c.name.slice(0, 2).toUpperCase(), mx, my + px * 0.09);
     });
+
+    // 6d. THE HOSTILE ROSTER, for the GM only: each group's number by its
+    //     first contact, in its state's colour, and a dashed line to where
+    //     it is going. The projector never shows it: that is what fog is for.
+    if (!proj && m.roster && m.roster.groups.length) {
+      const COLOUR = { asleep: '#90a4ae', guard: '#ffb74d', patrol: '#64b5f6', hunting: '#ff7043', engaged: '#e53935' };
+      for (const g of m.roster.groups) {
+        const ks = membersOf(m, g.id);
+        if (!ks.length) continue;
+        const [lx, ly] = ks[0].split(',').map(Number);
+        const col = COLOUR[g.state] || '#ffb74d';
+        if (g.goal && (g.state === 'hunting' || g.state === 'patrol' || g.state === 'engaged')) {
+          const [gx, gy] = g.goal.split(',').map(Number);
+          ctx.save();
+          ctx.setLineDash([px * 0.15, px * 0.12]);
+          ctx.strokeStyle = col; ctx.globalAlpha = 0.7; ctx.lineWidth = Math.max(1.5, px * 0.05);
+          ctx.beginPath(); ctx.moveTo(lx * px + px / 2, ly * px + px / 2); ctx.lineTo(gx * px + px / 2, gy * px + px / 2); ctx.stroke();
+          ctx.restore();
+        }
+        const bx = lx * px + px * 0.82, by = ly * px + px * 0.18, br = Math.max(6, px * 0.2);
+        ctx.save();
+        ctx.beginPath(); ctx.arc(bx, by, br, 0, Math.PI * 2);
+        ctx.fillStyle = col; ctx.fill();
+        ctx.strokeStyle = '#0b0e14'; ctx.lineWidth = 1.5; ctx.stroke();
+        ctx.fillStyle = '#0b0e14';
+        ctx.font = `800 ${Math.max(8, Math.round(br * 1.2))}px system-ui, sans-serif`;
+        ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+        ctx.fillText(String(g.n), bx, by + 0.5);
+        ctx.restore();
+      }
+    }
 
     // 7. THE OVERLAYS — the reason this is worth proj at all.
     if (overlay) {
@@ -7128,7 +7170,7 @@ export default function BattleMap({
             const pos = { x: at.x, y: at.y };
             const p = playDoor(m, pos, 'open');
             if (!p || !p.doors) return;
-            patch({ ...p, contacts: noisePing(m, pos, 'forced') });
+            patch({ ...p, ...hearNoise(m, pos, 'forced') });
             tell(`Forced ${name}`, 'It gives with a crash. Everything within 30 m hears it.');
           }
         });
@@ -7517,7 +7559,7 @@ export default function BattleMap({
         const r = pullLever(m, hereCell);
         if (!r || r.stuck) { tell('Lever', 'The gate does not move: it is jammed.'); return; }
         const { gate, raised, ...p } = r;
-        patch({ ...p, contacts: noisePing(m, gate, 'door') });
+        patch({ ...p, ...hearNoise(m, gate, 'door') });
         tell('Lever', raised ? 'The gate grinds up.' : 'The gate crashes down.');
       })]);
     }
@@ -9808,6 +9850,94 @@ export default function BattleMap({
           </>)}
         </div>
       )}
+
+      {/* THE HOSTILE ROSTER, for the GM (hostiles.js): the deck's hostiles as
+          groups that move between turns, and its intelligence. */}
+      {!projecting && (m.roster || Object.keys(m.contacts).length > 0) && (() => {
+        const r = m.roster;
+        const loose = Object.values(m.contacts).filter((c) => !c.group || !r || !r.groups.some((g) => g.id === c.group)).length;
+        const turnIt = () => {
+          const t = rosterTurn(m);
+          if (!t) return;
+          patch(t.patch);
+          tell(`Hostiles, turn ${t.patch.roster.turn}`, t.report.length ? t.report.join(' ') : 'Nothing moves.');
+        };
+        return (
+          <div className="rt-bm-quest rt-bm-roster" role="region" aria-label="Hostile roster">
+            <div className="rt-sechead">
+              <h4>Hostile roster</h4>
+              <button type="button" className="rt-btn ghost" onClick={() => setRosterOpen((o) => !o)}
+                aria-expanded={rosterOpen ? 'true' : 'false'}>{rosterOpen ? 'Hide' : 'Show'}</button>
+            </div>
+            {rosterOpen && (<>
+              <p className="rt-bm-quest-brief">{describeRoster(r)}</p>
+              <div className="rt-bm-bar">
+                {loose > 0 && (
+                  <button type="button" className="rt-btn ghost" onClick={() => { const g = gatherGroups(m); patch({ contacts: g.contacts, roster: g.roster }); }}
+                    title="The contacts in no group, gathered: those in one place and within three squares of each other are one group. Something that sleeps (stasis, a nest, a brood) starts asleep.">
+                    Gather {loose} contact{loose === 1 ? '' : 's'} into groups
+                  </button>
+                )}
+                {r && r.groups.length > 0 && (
+                  <button type="button" className="rt-btn" onClick={turnIt}
+                    title="One turn: who sees the party, what the intelligence does, then every group moves at its pace (Half Move patrolling, Run hunting, Charge engaged), opening doors as it comes. One undo takes it back.">
+                    Hostiles move (turn {r.turn + 1})
+                  </button>
+                )}
+                <label className="rt-bm-num" title="Something runs this deck: once woken (by you, or a camera that sees the party) it opens the doors toward the party and round them, lets its hostiles through locks, and every third turn sends two servitors up the lift nearest the party. A jammer holds against it.">
+                  <input type="checkbox" checked={Boolean(r && r.ai.on)} onChange={(e) => patch(setIntelligence(m, { on: e.target.checked }))} />
+                  <span>An abominable intelligence</span>
+                </label>
+                {r && r.ai.on && (
+                  <button type="button" className="rt-btn ghost" onClick={() => {
+                    patch(setIntelligence(m, { awake: !r.ai.awake }));
+                    tell(r.ai.name, r.ai.awake ? 'It goes quiet.' : 'It wakes: from now on it works the doors and the lifts against the party.');
+                  }}>{r.ai.awake ? 'Let it sleep' : 'Wake it'}</button>
+                )}
+              </div>
+              {r && r.groups.length > 0 && (
+                <ul className="rt-bm-roster-list" aria-label="Groups">
+                  {r.groups.map((g) => {
+                    const n = membersOf(m, g.id).length;
+                    return (
+                      <li key={g.id}>
+                        <b>#{g.n} {g.name}</b>{n > 1 ? ` ×${n}` : ''}
+                        <select aria-label={`Group ${g.n} state`} value={g.state} title={groupStateById(g.state).note}
+                          onChange={(e) => {
+                            if (e.target.value === 'patrol') {
+                              const next = patrolFor(m, g.id);
+                              if (next) patch({ roster: next }); else tell(`#${g.n} ${g.name}`, 'No round of rooms to walk from here.');
+                            } else patch(setGroupState(m, g.id, e.target.value));
+                          }}>
+                          {GROUP_STATES.map((st) => <option key={st.id} value={st.id}>{st.name}</option>)}
+                        </select>
+                        <select aria-label={`Group ${g.n} fights`} value={g.close ? 'close' : 'range'} onChange={(e) => patch(setGroup(m, g.id, { close: e.target.value === 'close' }))}>
+                          <option value="close">up close</option>
+                          <option value="range">at range</option>
+                        </select>
+                        <label className="rt-bm-num" title="Small enough for the crawlways">
+                          <input type="checkbox" checked={g.crawls} onChange={(e) => patch(setGroup(m, g.id, { crawls: e.target.checked }))} /><span>crawls</span>
+                        </label>
+                        <button type="button" className="rt-btn ghost" onClick={() => patch(hurtGroup(m, g.id))}
+                          title="Hurt or shot at: it wakes, and comes for the party (or to find out who)">Hurt</button>
+                        <button type="button" className="rt-btn ghost" onClick={() => patch(releaseGroup(m, g.id))}
+                          title="Out of the roster: its contacts stay where they are, in no group">Let go</button>
+                        {g.why ? <span className="rt-bm-hint"> {g.why}</span> : null}
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+              {r && r.log.length > 0 && (
+                <ol className="rt-bm-board-log" aria-label="Last turn">
+                  {r.log.map((line, i) => <li key={i}>{line}</li>)}
+                </ol>
+              )}
+              {!r && <p className="rt-bm-hint">Gather the deck's contacts into groups and they move between turns: patrolling, answering noises, and coming round the long way when they can.</p>}
+            </>)}
+          </div>
+        );
+      })()}
 
       {/* THE BOARDING ACTION, for the GM: the tally of the opposed Command
           tests, the objectives the party holds, and the round to resolve. */}

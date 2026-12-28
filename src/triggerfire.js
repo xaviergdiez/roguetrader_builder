@@ -17,7 +17,8 @@ import {
   readMap, cellKey, parseKey, regionAt, visibleExplored, workRoomDoors,
   LIGHTING_PRESETS, hazardById
 } from './battlemap.js';
-import { noisePing, noiseById } from './awareness.js';
+import { noiseById } from './awareness.js';
+import { hearNoise } from './hostiles.js';
 import { anyArmed } from './triggers.js';
 
 // The squares of the zone that are deck, and the rooms they stand in.
@@ -72,7 +73,7 @@ export function fireTrigger(map, t) {
     m = readMap({ ...m, hazards });
   }
   if (t.noise && noiseById(t.noise) && cells.length) {
-    m = readMap({ ...m, contacts: noisePing(m, cells[0], t.noise) });
+    m = readMap({ ...m, ...hearNoise(m, cells[0], t.noise) });
   }
   if (t.once) {
     m = readMap({ ...m, triggers: m.triggers.map((x) => (x.id === t.id ? { ...x, armed: false } : x)) });

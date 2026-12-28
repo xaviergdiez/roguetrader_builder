@@ -398,6 +398,9 @@ export const EMPTY_MAP = {
   // side the party is on, the tally of the opposed Command tests, and the
   // objectives the party holds. Null when there is none.
   boarding: null,
+  // THE HOSTILE ROSTER (hostiles.js): groups of contacts that move between
+  // turns, and the deck's abominable intelligence, if it has one.
+  roster: null,
   // Fog of war. `explored` is what the party has seen; `fog` is whether the
   // map is drawn with it. The two are separate so turning fog off to check
   // something does not throw away what was explored.
@@ -563,6 +566,44 @@ export const doorBlinds = (d) => Boolean(d) && d.kind !== 'gate' && doorBlocks(d
 export const doorHidden = (d) => Boolean(d) && d.kind === 'secret' && !d.found;
 export const doorKindById = (id) =>
   DOOR_KINDS.find((d) => d.id === id) || DOOR_KINDS[0];
+
+/* THE HOSTILE ROSTER's record (hostiles.js has what is done with it). */
+export const GROUP_STATE_IDS = ['asleep', 'guard', 'patrol', 'hunting', 'engaged'];
+const KEY_RE = /^-?\d{1,4},-?\d{1,4}$/;
+export function readRoster(v) {
+  if (!v || typeof v !== 'object') return null;
+  const n = (x, lo, hi, d) => { const k = Math.floor(Number(x)); return Number.isFinite(k) ? Math.max(lo, Math.min(hi, k)) : d; };
+  const key = (k) => (typeof k === 'string' && KEY_RE.test(k) ? k : null);
+  const seen = new Set();
+  const groups = (Array.isArray(v.groups) ? v.groups : []).filter((g) => g && typeof g === 'object'
+    && typeof g.id === 'string' && /^[A-Za-z0-9_-]{1,12}$/.test(g.id) && !seen.has(g.id) && seen.add(g.id)).slice(0, 30)
+    .map((g) => ({
+      id: g.id,
+      n: n(g.n, 1, 99, 1),
+      name: String(g.name || 'Hostiles').slice(0, 60),
+      state: GROUP_STATE_IDS.includes(g.state) ? g.state : 'guard',
+      goal: key(g.goal),
+      why: String(g.why || '').slice(0, 120),
+      patrol: (Array.isArray(g.patrol) ? g.patrol : []).map(key).filter(Boolean).slice(0, 6),
+      leg: n(g.leg, 0, 5, 0),
+      close: g.close !== false,
+      crawls: g.crawls === true,
+      ab: n(g.ab, 1, 9, 3)
+    }));
+  const ai = v.ai && typeof v.ai === 'object' ? v.ai : {};
+  return {
+    turn: n(v.turn, 0, 9999, 0),
+    groups,
+    ai: {
+      on: ai.on === true,
+      awake: ai.on === true && ai.awake === true,
+      name: String(ai.name || 'The abominable intelligence').slice(0, 60),
+      called: n(ai.called, 0, 9, 0),
+      last: n(ai.last, 0, 9999, 0)
+    },
+    log: (Array.isArray(v.log) ? v.log : []).filter((x) => typeof x === 'string').slice(-20).map((x) => x.slice(0, 240))
+  };
+}
 
 /* A BOARDING ACTION's record (boarding.js has what is done with it). Read
    here, with the rest of the map, so a deck saved mid-action opens with the
@@ -1293,6 +1334,7 @@ export function readMap(m) {
     triggers: readTriggers(src.triggers),
     areas: readAreas(src.areas),
     boarding: readBoarding(src.boarding),
+    roster: readRoster(src.roster),
     props: readProps(src.props, int(src.cols, EMPTY_MAP.cols, MIN_GRID, MAX_GRID), int(src.rows, EMPTY_MAP.rows, MIN_GRID, MAX_GRID)),
     sketch: readSketch(src.sketch),
     quest: readQuest(src.quest),
@@ -1401,7 +1443,9 @@ export function readContact(v) {
     name,
     encounterId: typeof v.encounterId === 'string' ? v.encounterId : null,
     hostileId: typeof v.hostileId === 'string' ? v.hostileId : null,
-    state: CONTACT_STATES.includes(v.state) ? v.state : 'hidden'
+    state: CONTACT_STATES.includes(v.state) ? v.state : 'hidden',
+    // The roster group it moves with (hostiles.js), if any.
+    ...(typeof v.group === 'string' && /^[A-Za-z0-9_-]{1,12}$/.test(v.group) ? { group: v.group } : {})
   };
 }
 

@@ -5067,7 +5067,12 @@ export default function RogueTraderBuilder({ me, cloud }) {
     // carrying a second, driftable copy of the stats.
     weapons: cardWeapons,
     armour: cardArmour,
-    powers: [...extras.powers, ...extras.advances.filter((a) => a.type === 'Technique' || a.type === 'Power').map((a) => a.name)],
+    // Read warily: this card is built outside the sheet's error fence, so a saved
+    // powers list of the wrong shape must leave it empty, not take the whole app down.
+    powers: [
+      ...(Array.isArray(extras.powers) ? extras.powers : []),
+      ...(Array.isArray(extras.advances) ? extras.advances : []).filter((a) => a && (a.type === 'Technique' || a.type === 'Power')).map((a) => a.name)
+    ],
     psyRating,
     secret: noteStartingWith(/^Secret/i),
     favour: noteStartingWith(/^Favour/i)

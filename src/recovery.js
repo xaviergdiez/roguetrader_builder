@@ -29,3 +29,36 @@ export function errorLine(error) {
   const text = error && (error.message || String(error));
   return String(text || 'unknown error').replace(/\s+/g, ' ').slice(0, 200);
 }
+
+/* A PAGE OLDER THAN THE APP. The battle map, the void map and the Lore pages
+   are fetched the first time they are opened, by the file names the page was
+   built with. A deploy replaces those files, so a page opened before it asks
+   for files that are gone, and asking again asks for the same gone files:
+   Try again can never work. Only loading the page afresh does.
+
+   isCodeFetchError: the error a browser gives for that, in each browser's
+   words (Safari, Chrome, Firefox; Vite's own for a stylesheet). */
+export function isCodeFetchError(error) {
+  const text = String((error && (error.message || error)) || '');
+  return /Importing a module script failed|Failed to fetch dynamically imported module|error loading dynamically imported module|Unable to preload CSS/i.test(text);
+}
+
+// The page's own built entry, "assets/index-<hash>.js", out of its HTML (or
+// its script addresses), or null where there is none (the dev server).
+export function entryScript(text) {
+  const m = /assets\/index-[A-Za-z0-9_-]+\.js/.exec(String(text || ''));
+  return m ? m[0] : null;
+}
+
+/* Whether a newer app than this page has been published: the page as served
+   now names a different entry than the one running. True or false, or null
+   when it cannot be told (offline, the dev server), which is not a yes. */
+export async function newerAppThan(running, fetchPage) {
+  if (!running) return null;
+  try {
+    const live = entryScript(await fetchPage());
+    return live ? live !== running : null;
+  } catch {
+    return null;
+  }
+}

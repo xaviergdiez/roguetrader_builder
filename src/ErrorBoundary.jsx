@@ -1,5 +1,5 @@
 import React from 'react';
-import { savedWork, savedWorkName, errorLine } from './recovery.js';
+import { savedWork, savedWorkName, errorLine, isCodeFetchError, entryScript, newerAppThan } from './recovery.js';
 
 /* A screen that fails to draw must not take the rest of the app with it.
 
@@ -33,20 +33,56 @@ const btn = {
   color: C.text, background: 'transparent', border: `1px solid ${C.brass}`
 };
 
+/* The page as served now, for asking whether the app has moved on since this
+   page was opened. Never from the cache: the cached page is this page. */
+const fetchPage = () => fetch('/', { cache: 'no-store' })
+  .then((r) => (r.ok ? r.text() : Promise.reject(new Error(String(r.status)))));
+const runningEntry = () => entryScript([...document.scripts].map((s) => s.getAttribute('src') || '').join(' '));
+
 export default class ErrorBoundary extends React.Component {
-  constructor(props) { super(props); this.state = { error: null }; }
-  static getDerivedStateFromError(error) { return { error }; }
+  constructor(props) { super(props); this.state = { error: null, newer: null }; }
+  static getDerivedStateFromError(error) { return { error, newer: null }; }
   componentDidCatch(error, info) {
     // eslint-disable-next-line no-console
     console.error(`[${this.props.label || 'app'}]`, error, info && info.componentStack);
+    /* A screen whose code could not be fetched: if that is because the app
+       has been published again since this page was opened, Try again would
+       ask for the same gone file forever, so the screen says so and offers
+       the reload that does work. */
+    if (isCodeFetchError(error)) {
+      newerAppThan(runningEntry(), fetchPage).then((newer) => {
+        if (this.state.error === error) this.setState({ newer });
+      });
+    }
   }
   componentDidUpdate(prev) {
-    if (this.state.error && prev.resetKey !== this.props.resetKey) this.setState({ error: null });
+    if (this.state.error && prev.resetKey !== this.props.resetKey) this.setState({ error: null, newer: null });
   }
   render() {
-    const { error } = this.state;
+    const { error, newer } = this.state;
     if (!error) return this.props.children;
     const { label = 'this screen', full = false, onClose } = this.props;
+    if (newer === true) {
+      return (
+        <div style={full ? { minHeight: '100vh', display: 'grid', placeItems: 'center', background: C.bg, color: C.text, padding: 24 }
+          : { margin: '12px 0', background: C.panel, color: C.text, border: `1px solid ${C.brass}`, borderLeft: `3px solid ${C.brass}`, padding: '14px 16px' }}>
+          <div role="alert" style={full ? { maxWidth: 520, border: `1px solid ${C.brass}`, background: C.panel, padding: '22px 24px' } : null}>
+            <div style={{ fontFamily: 'Georgia, serif', fontSize: full ? 20 : 16, color: C.bone, marginBottom: 6 }}>
+              A new version of the app is out
+            </div>
+            <p style={{ margin: '0 0 14px', fontSize: 14, lineHeight: 1.5 }}>
+              This page was opened before it, and the code for {full ? 'this page' : label} has been replaced since.
+              Reload to carry on with the new version: everything you have saved is kept.
+            </p>
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+              <button style={{ ...btn, color: C.bone, background: '#2a2416' }} onClick={() => window.location.reload()}>Reload</button>
+              {onClose && <button style={btn} onClick={() => { this.setState({ error: null, newer: null }); onClose(); }}>Close</button>}
+              <button style={{ ...btn, color: C.brass }} onClick={keepWork}>Keep my saved work</button>
+            </div>
+          </div>
+        </div>
+      );
+    }
     const box = full
       ? { minHeight: '100vh', display: 'grid', placeItems: 'center', background: C.bg, color: C.text, padding: 24 }
       : { margin: '12px 0', background: C.panel, color: C.text, border: `1px solid ${C.rust}`, borderLeft: `3px solid ${C.rust}`, padding: '14px 16px' };
@@ -64,8 +100,8 @@ export default class ErrorBoundary extends React.Component {
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
           {full
             ? <button style={btn} onClick={() => window.location.reload()}>Reload</button>
-            : <button style={btn} onClick={() => { if (this.props.onRetry) this.props.onRetry(); this.setState({ error: null }); }}>Try again</button>}
-          {onClose && <button style={btn} onClick={() => { this.setState({ error: null }); onClose(); }}>Close</button>}
+            : <button style={btn} onClick={() => { if (this.props.onRetry) this.props.onRetry(); this.setState({ error: null, newer: null }); }}>Try again</button>}
+          {onClose && <button style={btn} onClick={() => { this.setState({ error: null, newer: null }); onClose(); }}>Close</button>}
           <button style={{ ...btn, color: C.brass }} onClick={keepWork}>Keep my saved work</button>
         </div>
       </div>
@@ -94,8 +130,8 @@ export function guarded(Inner, label) {
    fetched the first time it is drawn instead of with the page, so someone who
    only opens a character sheet does not download the battle map, the void map
    and the Lore pages. While it loads a line says so; if the fetch itself fails
-   (offline, or a new version replaced the file), the boundary offers Try again,
-   which asks for it afresh. The loaded component is kept at module level, so
+   offline, the boundary offers Try again, which asks for it afresh, and if it
+   fails because a new version replaced the file, it offers a reload instead. The loaded component is kept at module level, so
    opening the same screen again does not flash the loading line. */
 export function lazyGuarded(load, label) {
   let Inner = React.lazy(load);

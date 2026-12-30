@@ -32,4 +32,25 @@ assert.equal(errorLine(null), 'unknown error');
 assert.equal(errorLine(new Error('a\n  b')).includes('\n'), false);
 assert.equal(errorLine(new Error('z'.repeat(500))).length, 200);
 
-console.log('recovery: all checks passed');
+// A page older than the app: the error each browser gives when a screen's code is gone.
+import('./recovery.js').then(async ({ isCodeFetchError, entryScript, newerAppThan }) => {
+  assert.ok(isCodeFetchError(new TypeError('Importing a module script failed.')), 'Safari');
+  assert.ok(isCodeFetchError(new TypeError('Failed to fetch dynamically imported module: https://x/assets/BattleMap-Cqtv9aCn.js')), 'Chrome');
+  assert.ok(isCodeFetchError(new TypeError('error loading dynamically imported module: https://x/assets/a.js')), 'Firefox');
+  assert.ok(isCodeFetchError(new Error('Unable to preload CSS for /assets/a.css')), 'a stylesheet');
+  assert.ok(!isCodeFetchError(new TypeError("Cannot read properties of undefined (reading 'map')")), 'a bug is not a stale page');
+  assert.ok(!isCodeFetchError(null));
+
+  // The entry the page was built with, out of its HTML or its script addresses.
+  assert.equal(entryScript('<script type="module" crossorigin src="/assets/index-DyADHC0V.js"></script>'), 'assets/index-DyADHC0V.js');
+  assert.equal(entryScript('https://rogue.mythwired.com/assets/index-C6Qy2Y1C.js /assets/vendor-x.js'), 'assets/index-C6Qy2Y1C.js');
+  assert.equal(entryScript('<script type="module" src="/src/main.jsx"></script>'), null, 'the dev server has none');
+
+  const page = (name) => async () => `<html><script type="module" src="/assets/${name}"></script></html>`;
+  assert.equal(await newerAppThan('assets/index-C6Qy2Y1C.js', page('index-DyADHC0V.js')), true, 'published again since: reload');
+  assert.equal(await newerAppThan('assets/index-DyADHC0V.js', page('index-DyADHC0V.js')), false, 'the same app: not that');
+  assert.equal(await newerAppThan('assets/index-C6Qy2Y1C.js', async () => { throw new Error('offline'); }), null, 'offline: cannot tell');
+  assert.equal(await newerAppThan('assets/index-C6Qy2Y1C.js', async () => '<html>maintenance</html>'), null, 'a page with no app: cannot tell');
+  assert.equal(await newerAppThan(null, page('index-DyADHC0V.js')), null, 'the dev server: cannot tell');
+  console.log('recovery: all checks passed');
+}).catch((e) => { console.error(e); process.exit(1); });

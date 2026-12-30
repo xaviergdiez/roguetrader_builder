@@ -10,7 +10,8 @@ import { existsSync } from 'node:fs';
 import {
   SHEET_COLS, SHEET_ROWS, SHEET_CELLS, SPRITE_SLOTS, SPRITE_ROLES, slotOfRole,
   SHEET_FOR_THEME, spriteRole, cellRect, keyBlack, cellCoverage, MIN_COVERAGE,
-  BLACK_LO, BLACK_HI, TOKENS_BORROWED, tokenDirFor, keyCells, fillSolid, voidKeyOptions, VOID_SLOTS, GLOW_SATURATION
+  BLACK_LO, BLACK_HI, TOKENS_BORROWED, tokenDirFor, keyCells, fillSolid, voidKeyOptions, VOID_SLOTS, GLOW_SATURATION,
+  WRECK_ROLES, spriteTurn
 } from './spritesheet.js';
 import { MAP_THEMES, COVER_TYPES, HAZARD_TYPES, OBSCURING, DOOR_KINDS, DOOR_STATES } from './battlemap.js';
 
@@ -77,7 +78,31 @@ ok(DRAWN_COVER.has('tank') && DRAWN_COVER.size >= 5, 'the tanks and the other th
 for (const c of COVER_TYPES) {
   const role = spriteRole('cover', c.id, null, { x: 0, y: 0 });
   if (DRAWN_COVER.has(c.id)) ok(role === null, `cover ${c.id} is drawn, not a token (got ${role})`);
+  else if (c.id === 'debris') ok(WRECK_ROLES.includes(role), `wreckage -> one of its own four (got ${role})`);
   else ok(SPRITE_ROLES.includes(role), `cover ${c.id} -> a real role (got ${role})`);
+}
+
+// WRECKAGE: four pictures picked by the square, from the ground's own folder.
+{
+  const seen = new Set();
+  for (let x = 0; x < 6; x++) for (let y = 0; y < 6; y++) seen.add(spriteRole('cover', 'debris', null, { x, y }));
+  ok(seen.size === WRECK_ROLES.length, 'a field of wreckage uses all four pictures: ' + [...seen].join(', '));
+  ok(spriteRole('cover', 'debris', null, { x: 3, y: 2 }) === spriteRole('cover', 'debris', null, { x: 3, y: 2 }), 'the same square, the same heap');
+  ok(WRECK_ROLES.includes(spriteRole('cover', 'debris')), 'with no square, still a heap');
+  ok(spriteRole('cover', 'debris', null, { x: 1, y: 0 }) !== spriteRole('cover', 'debris', null, { x: 0, y: 0 }), 'neighbours differ');
+  ok(new Set([0, 1, 2, 3].map((i) => spriteTurn('wreck_rubble', { x: i, y: 0 }))).size > 1, 'and each turns by its square');
+  // Never borrowed: a ground wearing another's props has wreckage of its own.
+  for (const [theme, lender] of Object.entries(TOKENS_BORROWED)) {
+    ok(tokenDirFor(theme) === lender, `${theme} still borrows its props from ${lender}`);
+    ok(tokenDirFor(theme, 'wreck_plate') === theme, `${theme}'s wreckage is its own`);
+  }
+  ok(tokenDirFor('not-a-ground', 'wreck_plate') === null, 'a ground with no sheet has no folder');
+  // And every ground has its four, cut and shipped.
+  for (const theme of Object.keys(SHEET_FOR_THEME)) {
+    for (const role of WRECK_ROLES) {
+      ok(existsSync(new URL(`../public/maps/tokens/${theme}/${role}.webp`, import.meta.url)), `${theme}/${role}.webp is shipped`);
+    }
+  }
 }
 for (const o of OBSCURING) {
   const role = spriteRole('obscure', o.id);

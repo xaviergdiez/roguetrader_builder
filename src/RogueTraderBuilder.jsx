@@ -92,7 +92,8 @@ import {
   EXTENDED_ACTIONS, mayTakeAction, actionOutcome, MANOEUVRES
 } from './voidcombat.js';
 import { partsOfBlueprint, partsOfNpc, critTargets, driveOf, shipPlan, labelOf } from './shipplan.js';
-import { compartmentDeck, kindOf, deckSizeFor, deckNameFor } from './compartmentdeck.js';
+import { compartmentDeck, kindOf, deckSizeFor, deckNameFor, syncCompartment } from './compartmentdeck.js';
+import { describeLaid } from './shipstate.js';
 import { linkShip, describeShipLinks } from './shiplinks.js';
 import ShipPlan from './ShipPlan.jsx';
 import HazardPanel from './HazardPanel.jsx';
@@ -4110,6 +4111,18 @@ export default function RogueTraderBuilder({ me, cloud }) {
     const hull = hullById(hullId, usableCustom(homebrew));
     if (hull) setFleet((f) => [...f, newNpcShip(hull, f)]);
   };
+  /* The crew's hull, picked from the Fleet tab or the void chart when the
+     Ship tab never got one. The blueprint is the crew's own, so it is the
+     same change the Ship tab makes (weapons cleared with the hull: the mounts
+     are the hull's). Vitals already kept for a hull-less ship read 0 hull,
+     which would put it in the fight already wrecked: they start whole. */
+  const pickCrewHull = (hullId) => {
+    const hull = hullById(hullId, usableCustom(homebrew));
+    if (!hull) return;
+    setBlueprint((b) => ({ ...b, hullId, weapons: [] }));
+    setCombat((c) => (c.playerVitals
+      ? { ...c, playerVitals: { ...c.playerVitals, hullIntegrity: hull.hullIntegrity } } : c));
+  };
 
   /* ---- saved void charts ----
      Kept in the homebrew library (see MAX_LIBRARY_BYTES in voidmap.js for why
@@ -5361,7 +5374,7 @@ export default function RogueTraderBuilder({ me, cloud }) {
       {gmOpen && (
         <GmPanel
           onLore={() => setLoreOpen(true)}
-          fleet={fleet} setFleet={setFleet} setBlueprint={setBlueprint}
+          fleet={fleet} setFleet={setFleet} setBlueprint={setBlueprint} onCrewHull={pickCrewHull}
           combat={combat} setCombat={setCombat}
           blueprint={blueprint} bridgeCode={bridgeCode}
           homebrew={homebrew} setHomebrew={setHomebrew}
@@ -5462,7 +5475,7 @@ export default function RogueTraderBuilder({ me, cloud }) {
               phase={PHASE_LABELS[combat.phase]}
               onAdvance={() => gun.advancePhase({ onFired: onTriggers })}
               onTriggers={onTriggers} cues={triggerCues} handouts={triggerHandouts}
-              onAddShip={addNpcShip} hulls={npcHulls}
+              onAddShip={addNpcShip} hulls={npcHulls} onCrewHull={blueprint.hullId ? null : pickCrewHull}
             />
           </>)}
         </MapWindow>
@@ -11069,7 +11082,7 @@ const gunSurface = (g) => ({
   log: g.log.slice(0, 12)
 });
 
-function GmPanelBase({ printCrew = [], onLore, fleet, setFleet, combat, setCombat, blueprint, setBlueprint = () => {}, bridgeCode,
+function GmPanelBase({ printCrew = [], onLore, fleet, setFleet, combat, setCombat, blueprint, setBlueprint = () => {}, onCrewHull = () => {}, bridgeCode,
   homebrew, setHomebrew, mapWindow, setMapWindow, sharedMapTools, mapErr, setMapErr,
   voidRoster = [], voidWindow = false, setVoidWindow = () => {},
   voidWindowErr = '', setVoidWindowErr = () => {}, voidShot = null, setVoidShot = () => {}, gun, voidLib = null, mapLib = null,
@@ -11327,6 +11340,8 @@ function GmPanelBase({ printCrew = [], onLore, fleet, setFleet, combat, setComba
     setFleet([...fleet, newNpcShip(hull, fleet)]);
   };
 
+  const crewHull = (hullId) => onCrewHull(hullId);
+
   const dropNpc = (id) => {
     setFleet(fleet.filter((s) => s.id !== id));
     if (targetId === id) setTargetId('');
@@ -11462,11 +11477,27 @@ function GmPanelBase({ printCrew = [], onLore, fleet, setFleet, combat, setComba
         {ships.map((s) => {
           const p = profileOf(s);
           if (!p) {
+            /* The crew's ship with no hull yet: pick one here as the Ship tab
+               would, rather than send the GM to a player's screen for it. */
+            if (s.player) {
+              return (
+                <li key={s.id} className="rt-entry">
+                  <label className="rt-shipsel">
+                    <span className="rt-shipsel-k">Your ship</span>
+                    <select className="rt-sel" value="" aria-label="Your ship's hull"
+                      onChange={(e) => { if (e.target.value) crewHull(e.target.value); }}>
+                      <option value="">{'— no hull chosen yet: pick one —'}</option>
+                      {allHulls(usable).map((h) => (
+                        <option key={h.id} value={h.id}>{h.name} ({h.cls})</option>
+                      ))}
+                    </select>
+                  </label>
+                </li>
+              );
+            }
             return (
               <li key={s.id} className="rt-entry">
-                <span className="rt-entry-t">
-                  {s.player ? 'Your ship — no hull chosen yet' : s.name}
-                </span>
+                <span className="rt-entry-t">{s.name}</span>
               </li>
             );
           }
@@ -11636,11 +11667,28 @@ function GmPanelBase({ printCrew = [], onLore, fleet, setFleet, combat, setComba
         const mapRoom = async (room) => {
           if (!mapLib) return;
           const have = deckOfRoom(room);
-          if (have) { if (await mapLib.open(have.id)) setGmTab('map'); return; }
+          if (have) {
+            /* The deck it already has, brought into the state the plan gives
+               the compartment now: a fire marked since is burning on it, a
+               repair takes the wreckage up (shipstate.js). Untouched when the
+               plan has not changed since it was last opened. */
+            const map = await mapLib.fetch(have.id);
+            if (map) {
+              const st = syncCompartment(map, room, { shipName: name });
+              if (st.changed) {
+                mapLib.putMany([{ id: have.id, name: have.name, map: st.map }]);
+                const said = describeLaid(st.laid, st.taken);
+                if (said) say({ kind: 'event', text: `${have.name}: ${said}.` });
+              }
+            }
+            if (await mapLib.open(have.id)) setGmTab('map');
+            return;
+          }
           const made = compartmentDeck(room, { shipName: name });
           mapLib.createFrom({ name: made.name, map: made.map });
           setGmTab('map');
-          say({ kind: 'event', text: `${made.name}: mapped, ${made.cols}\u00d7${made.rows} squares.` });
+          const laid = describeLaid(made.laid);
+          say({ kind: 'event', text: `${made.name}: mapped, ${made.cols}\u00d7${made.rows} squares.${laid ? ' ' + laid + '.' : ''}` });
         };
         /* THE WHOLE SHIP, LINKED (shiplinks.js): a deck for every compartment
            that has none, and on every deck the stairs, lifts, passages and
@@ -11713,7 +11761,8 @@ function GmPanelBase({ printCrew = [], onLore, fleet, setFleet, combat, setComba
           chartProps={{
             phase: PHASE_LABELS[combat.phase], onAdvance: advance,
             onTriggers: triggerProps.onTriggers, cues: triggerProps.cues || [], handouts: triggerProps.handouts || [],
-            onAddShip: addNpc, hulls: allHulls(usable).map((h) => ({ id: h.id, name: h.name, cls: h.cls }))
+            onAddShip: addNpc, hulls: allHulls(usable).map((h) => ({ id: h.id, name: h.name, cls: h.cls })),
+            onCrewHull: blueprint.hullId ? null : onCrewHull
           }}
         />
       </>)}

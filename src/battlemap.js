@@ -363,6 +363,11 @@ export const EMPTY_MAP = {
   // The saved deck a published map came from, so what a mission ties to that
   // deck's things (maphandouts.js) is found on the table's copy too.
   deck: null,
+  /* What the ship plan last put on this deck for its compartment's state
+     (shipstate.js): the status and fire it was laid for, and the squares it
+     laid things on, so a repair or a fire put out takes them up again and
+     leaves what the GM placed alone. Null on a deck the plan never touched. */
+  shipState: null,
   /* PER-CELL GROUND. One deck is rarely one terrain: a boarding action runs
      from the ice outside to the deck plate inside, and an agri-world fight
      crosses ploughed soil, an irrigation ditch and the rockcrete apron.
@@ -680,6 +685,12 @@ export const COVER_TYPES = [
     note: 'Pipework, cogitator banks, loose hull plate.' },
   { id: 'pillar', name: 'Structural pillar', ap: 16, blocksSight: true, directional: false, sturdy: true,
     note: 'Part of the ship. It does not move and it does not break.' },
+  /* WRECKAGE. What a hit leaves where it lands: fallen plate, a buckled
+     girder, a heap of rubble. Low enough to shoot over and loose enough to be
+     light armour. The ship plan lays it on a compartment it marks damaged or
+     destroyed (shipstate.js), and each ground has its own pictures of it. */
+  { id: 'debris', name: 'Wreckage or rubble', ap: 6, blocksSight: false, directional: false,
+    note: 'Fallen plate, a buckled girder, a heap of rubble. Crouch behind it and shoot over it.' },
   /* Cover that is also a bomb. `blastM` is how far the blast reaches when it
      goes up — a house number: Rogue Trader gives a frag grenade Blast (4)
      and a tank of promethium is at least that. Detonating it takes the tank
@@ -886,7 +897,13 @@ export const hazardById = (id) => HAZARD_TYPES.find((h) => h.id === id) || null;
 export const OBSCURING = [
   { id: 'light', name: 'Light foliage / thin smoke', blocksAfterM: 7, colour: '#7fbf6a', alpha: 0.18 },
   { id: 'medium', name: 'Medium foliage / smoke', blocksAfterM: 5, colour: '#5f9f55', alpha: 0.3 },
-  { id: 'heavy', name: 'Dense foliage / thick smoke', blocksAfterM: 4, colour: '#3f7f40', alpha: 0.45 }
+  { id: 'heavy', name: 'Dense foliage / thick smoke', blocksAfterM: 4, colour: '#3f7f40', alpha: 0.45 },
+  /* Smoke that is smoke. The three above are drawn as the ground's plants,
+     which is right in a jungle and wrong in a burning engine room; these two
+     stop sight as thin and thick do and are drawn as the ground's smoke. The
+     ship plan's fires lay them (shipstate.js). */
+  { id: 'smoke_thin', name: 'Thin smoke', blocksAfterM: 7, colour: '#9aa0a6', alpha: 0.2 },
+  { id: 'smoke', name: 'Thick smoke', blocksAfterM: 4, colour: '#7d8288', alpha: 0.42 }
 ];
 export const obscuringById = (id) => OBSCURING.find((o) => o.id === id) || null;
 
@@ -1128,6 +1145,40 @@ export function combatSansMap(combat) {
 export const packSavedMap = (x) => (x && typeof x === 'object' && x.map && typeof x.map === 'object'
   ? { ...x, map: packMap(x.map) } : x);
 
+/* The ship plan's record on a deck (shipstate.js), read as anything saved is:
+   a status the plan knows, the squares it laid things on (each naming only
+   real cover, hazard and smoke), and the light it changed. Bounded, because it
+   rides in every save of the deck. */
+export const SHIP_STATE_STATUSES = ['working', 'damaged', 'offline', 'destroyed'];
+const MAX_SHIP_STATE_SQUARES = 3000;
+export function readShipState(v) {
+  if (!v || typeof v !== 'object') return null;
+  const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
+  const placed = {};
+  let n = 0;
+  if (v.placed && typeof v.placed === 'object') {
+    for (const k of Object.keys(v.placed)) {
+      if (n >= MAX_SHIP_STATE_SQUARES) break;
+      const p = v.placed[k];
+      if (!parseKey(k) || !p || typeof p !== 'object') continue;
+      const rec = {};
+      if (own(p, 'cover') && coverById(p.cover)) rec.cover = p.cover;
+      if (own(p, 'hazard') && hazardById(p.hazard)) rec.hazard = p.hazard;
+      if (own(p, 'obscuring') && obscuringById(p.obscuring)) rec.obscuring = p.obscuring;
+      if (Object.keys(rec).length) { placed[k] = rec; n++; }
+    }
+  }
+  const lit = v.lighting && typeof v.lighting === 'object'
+    && LIGHTING_PRESETS.some((p) => p.id === v.lighting.was) && LIGHTING_PRESETS.some((p) => p.id === v.lighting.set)
+    ? { was: v.lighting.was, set: v.lighting.set } : null;
+  return {
+    status: SHIP_STATE_STATUSES.includes(v.status) ? v.status : null,
+    burning: v.burning === true,
+    placed,
+    lighting: lit
+  };
+}
+
 // Anything absent is defaulted rather than trusted, the same way readBlueprint
 // treats a blueprint saved before a field existed.
 export function readMap(m) {
@@ -1341,7 +1392,8 @@ export function readMap(m) {
     props: readProps(src.props, int(src.cols, EMPTY_MAP.cols, MIN_GRID, MAX_GRID), int(src.rows, EMPTY_MAP.rows, MIN_GRID, MAX_GRID)),
     sketch: readSketch(src.sketch),
     quest: readQuest(src.quest),
-    deck: typeof src.deck === 'string' && /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(src.deck) ? src.deck : null
+    deck: typeof src.deck === 'string' && /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(src.deck) ? src.deck : null,
+    shipState: readShipState(src.shipState)
   };
 }
 

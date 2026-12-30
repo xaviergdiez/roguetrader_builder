@@ -17,6 +17,7 @@
 import { generateDeck } from './mapgen.js';
 import { makeRng } from './mapgen.js';
 import { readMap, EMPTY_MAP, cellKey, MIN_GRID } from './battlemap.js';
+import { applyShipState } from './shipstate.js';
 
 const K = (theme, style, cover, markers = []) => ({ theme, style, cover, markers });
 // What a compartment is called, both ways: its label and its component's name.
@@ -116,14 +117,26 @@ function dress(gen, kind, rng) {
   return { cover, markers };
 }
 
-/* { name, theme, style, seed, cols, rows, map } for a compartment of a ship.
-   `room` is a room off the ship plan. */
+/* { name, theme, style, seed, cols, rows, map, laid } for a compartment of a
+   ship. `room` is a room off the ship plan, and the deck comes already in the
+   state the plan gives it: burning, wrecked, dark (shipstate.js). `laid` says
+   what that put on it. */
 export function compartmentDeck(room, { shipName = 'The ship' } = {}) {
   const kind = kindOf(room);
   const { cols, rows } = deckSizeFor(room);
   const seed = `${shipName}|${room.id || room.key}|${room.label}`;
   const gen = generateDeck({ cols, rows, style: kind.style, seed });
   const { cover, markers } = dress(gen, kind, makeRng(seed + '|dress'));
-  const map = readMap({ ...EMPTY_MAP, theme: kind.theme, cols: gen.cols, rows: gen.rows, floor: gen.floor, doors: gen.doors, cover, markers });
-  return { name: deckNameFor(shipName, room), theme: kind.theme, style: kind.style, seed, cols: gen.cols, rows: gen.rows, map };
+  const base = readMap({ ...EMPTY_MAP, theme: kind.theme, cols: gen.cols, rows: gen.rows, floor: gen.floor, doors: gen.doors, cover, markers });
+  const { map, laid } = applyShipState(base, room, { seed: shipStateSeed(shipName, room) });
+  return { name: deckNameFor(shipName, room), theme: kind.theme, style: kind.style, seed, cols: gen.cols, rows: gen.rows, map, laid };
+}
+
+// The seed a compartment's state is laid with, here and on a deck it already has.
+export const shipStateSeed = (shipName, room) => `${shipName || 'The ship'}|${room.id || room.key}|${room.label}`;
+
+/* An existing deck brought into the state the plan now gives its compartment.
+   { map, changed, laid, taken } (shipstate.js applyShipState). */
+export function syncCompartment(map, room, { shipName = 'The ship' } = {}) {
+  return applyShipState(map, room, { seed: shipStateSeed(shipName, room) });
 }

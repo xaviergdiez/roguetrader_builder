@@ -88,7 +88,7 @@ export const SPRITE_SLOTS = [
    Derived from the square so a deck draws the same way every time it opens —
    a prop that span to a new angle on every redraw would be unusable. */
 export function spriteTurn(role, at) {
-  const hit = SPRITE_SLOTS.find((s) => s.role === role);
+  const hit = SPRITE_SLOTS.find((s) => s.role === role) || WRECK_SLOTS.find((s) => s.role === role);
   if (!hit || !hit.turn || !at) return 0;
   const x = Math.round(Number(at.x));
   const y = Math.round(Number(at.y));
@@ -100,6 +100,25 @@ export function spriteTurn(role, at) {
 }
 
 export const SPRITE_ROLES = SPRITE_SLOTS.map((s) => s.role);
+
+/* WRECKAGE, a sheet of its own for every ground: four heaps on a 2x2 image,
+   asked for in the ground's own materials (buildWreckagePrompt in
+   lib/mapprompt.js, made by tools/wreckage-sheets.mjs) so the rubble on the
+   Command Deck is marble and gilt and on the ice it is frozen plate. Cut by
+   tools/slice-sprites.mjs from art/sprites/wreckage/<Sheet>_wreckage.jpg into
+   the ground's own token folder, and never borrowed: a ground without its own
+   wreckage draws it flat. The order is load-bearing, as the big sheet's is:
+   mapprompt.check.mjs holds the two lists to each other. */
+export const WRECK_COLS = 2;
+export const WRECK_ROWS = 2;
+export const WRECK_SLOTS = [
+  { slot: 0, role: 'wreck_rubble', name: 'Rubble heap', turn: true },
+  { slot: 1, role: 'wreck_girder', name: 'Fallen girder', turn: true },
+  { slot: 2, role: 'wreck_plate', name: 'Buckled plating', turn: true },
+  { slot: 3, role: 'wreck_scatter', name: 'Scattered debris', turn: true }
+];
+export const WRECK_ROLES = WRECK_SLOTS.map((s) => s.role);
+export const isWreckRole = (role) => WRECK_ROLES.includes(role);
 export const slotOfRole = (role) => {
   const hit = SPRITE_SLOTS.find((s) => s.role === role);
   return hit ? hit.slot : -1;
@@ -145,7 +164,9 @@ export const TOKENS_BORROWED = {
   lower_decks: 'space_hulk'
 };
 // The folder a ground's prop pictures are served from.
-export const tokenDirFor = (theme) => (SHEET_FOR_THEME[theme] ? TOKENS_BORROWED[theme] || theme : null);
+// Wreckage is the ground's own and never borrowed (see WRECK_SLOTS).
+export const tokenDirFor = (theme, role = null) => (!SHEET_FOR_THEME[theme] ? null
+  : isWreckRole(role) ? theme : TOKENS_BORROWED[theme] || theme);
 
 /* ---- which picture an element gets ----
 
@@ -188,6 +209,13 @@ export function spriteRole(kind, id, state = null, at = null) {
        cell: it wants to be a cover type of its own, with its own Armour
        Points, rather than a second skin for this one. */
     if (id === 'low') return 'barrier';
+    /* Wreckage is four pictures, picked by the square, so a heap of it is
+       heaps of different things rather than one stamped over and over. */
+    if (id === 'debris') {
+      const x = at ? Math.round(Number(at.x)) || 0 : 0;
+      const y = at ? Math.round(Number(at.y)) || 0 : 0;
+      return WRECK_ROLES[(((x * 5 + y * 3) % WRECK_ROLES.length) + WRECK_ROLES.length) % WRECK_ROLES.length];
+    }
     return null;
   }
   // Markers that are a piece of the deck draw as one: a crawlway's mouth is
@@ -212,6 +240,8 @@ export function spriteRole(kind, id, state = null, at = null) {
     if (id === 'light') return 'scrub';
     if (id === 'medium') return 'tangle';
     if (id === 'heavy') return 'thicket';
+    // The smoke cell every sheet has carried unused, at last asked for.
+    if (id === 'smoke' || id === 'smoke_thin') return 'smoke';
     return null;
   }
   return null;
@@ -393,11 +423,11 @@ export const voidShipArt = (side) => (side === 'enemy' ? 'ship_raider' : 'ship_i
    fixed thing is that there are four of them across. A sheet whose sides are
    not divisible by four loses the odd pixel at the far edge rather than
    smearing a seam of the next cell into this one. */
-export function cellRect(index, sheetW, sheetH = sheetW) {
-  const i = Math.max(0, Math.min(SHEET_CELLS - 1, Math.round(Number(index) || 0)));
-  const w = Math.floor(Number(sheetW) / SHEET_COLS);
-  const h = Math.floor(Number(sheetH) / SHEET_ROWS);
-  return { x: (i % SHEET_COLS) * w, y: Math.floor(i / SHEET_COLS) * h, w, h };
+export function cellRect(index, sheetW, sheetH = sheetW, cols = SHEET_COLS, rows = SHEET_ROWS) {
+  const i = Math.max(0, Math.min(cols * rows - 1, Math.round(Number(index) || 0)));
+  const w = Math.floor(Number(sheetW) / cols);
+  const h = Math.floor(Number(sheetH) / rows);
+  return { x: (i % cols) * w, y: Math.floor(i / cols) * h, w, h };
 }
 
 /* ---- the black into alpha ----

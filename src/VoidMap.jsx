@@ -1106,7 +1106,10 @@ export default function VoidMap({
   phase = null, onAdvance = null, onTriggers = null, cues = [], handouts = [],
   /* Adding an enemy from here, as the dashboard's Fleet tab does, for when the
      fight has no ships to aim or strike: { id, name, cls } hulls to pick. */
-  onAddShip = null, hulls = []
+  onAddShip = null, hulls = [],
+  /* Giving the crew's ship its hull from here when the Ship tab never did,
+     so the crew can join the fight. Null once it has one. */
+  onCrewHull = null
 }) {
   const map = useMemo(() => readVoidMap(rawMap), [rawMap]);
   const w = win || window;
@@ -2265,9 +2268,22 @@ export default function VoidMap({
      has a hull on the Ship tab, and the GM's NPCs. With neither, every picker
      here is empty, so say why, and offer an enemy from a hull. */
   const crewIn = fleet.some((f) => f.side === 'player');
+  const pickCrew = !crewIn && onCrewHull && hulls.length > 0;
   const shipsHint = fleet.length === 0
-    ? 'No ships in this fight yet. The crew\u2019s ship joins once it has a hull on the Ship tab; add the enemy below or on the dashboard\u2019s Fleet tab.'
-    : !crewIn ? 'The crew\u2019s ship is not in the fight: it joins once it has a hull on the Ship tab.' : '';
+    ? (pickCrew
+      ? 'No ships in this fight yet. Give the crew\u2019s ship its hull below, and add the enemy.'
+      : 'No ships in this fight yet. The crew\u2019s ship joins once it has a hull on the Ship tab; add the enemy below or on the dashboard\u2019s Fleet tab.')
+    : !crewIn ? (pickCrew
+      ? 'The crew\u2019s ship is not in the fight: give it its hull below.'
+      : 'The crew\u2019s ship is not in the fight: it joins once it has a hull on the Ship tab.') : '';
+  const crewPicker = pickCrew ? (
+    <label className="rt-vm-wide">The crew&rsquo;s ship
+      <select className="rt-sel" value="" aria-label="The crew's ship's hull" onChange={(e) => { if (e.target.value) onCrewHull(e.target.value); }}>
+        <option value="">{'\u2014'} pick its hull {'\u2014'}</option>
+        {hulls.map((h) => <option key={h.id} value={h.id}>{h.name}{h.cls ? ` (${h.cls})` : ''}</option>)}
+      </select>
+    </label>
+  ) : null;
   const addShipPicker = onAddShip && hulls.length > 0 ? (
     <label className="rt-vm-wide">Add an enemy ship
       <select className="rt-sel" value="" aria-label="Add an enemy ship" onChange={(e) => { if (e.target.value) onAddShip(e.target.value); }}>
@@ -2475,6 +2491,7 @@ export default function VoidMap({
               </p>
               {shipsHint && <p className="rt-vm-sub rt-vm-noships" role="status">{shipsHint}</p>}
               <div className="rt-vm-grid">
+                {crewPicker}
                 {addShipPicker}
                 <label className="rt-vm-wide">Firing ship
                   <select className="rt-sel" value={aim.shipId} aria-label="Firing ship"

@@ -29,7 +29,7 @@
    Pure: see shiplinks.check.mjs. */
 
 import { readMap, readSavedMap, cellKey, parseKey } from './battlemap.js';
-import { compartmentDeck, deckNameFor } from './compartmentdeck.js';
+import { compartmentDeck, deckNameFor, syncCompartment } from './compartmentdeck.js';
 import { placeEntries, entriesOn } from './deckentries.js';
 import { propSquares } from './props.js';
 
@@ -265,7 +265,8 @@ export function linkShip(plan, { shipName = 'The ship', have = {} } = {}) {
   const sl = shipLinks(plan);
   const decks = sl.rooms.map((room) => {
     const old = have[room.key];
-    if (old && old.map) return { key: room.key, id: old.id, name: old.name, map: readMap(old.map), made: false };
+    // A deck the library has is brought into the state the plan gives it now.
+    if (old && old.map) return { key: room.key, id: old.id, name: old.name, map: syncCompartment(old.map, room, { shipName }).map, made: false };
     const made = compartmentDeck(room, { shipName });
     const saved = readSavedMap({ name: made.name || deckNameFor(shipName, room), map: made.map });
     return { key: room.key, id: saved.id, name: saved.name, map: saved.map, made: true };

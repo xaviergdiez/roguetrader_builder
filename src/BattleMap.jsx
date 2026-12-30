@@ -453,6 +453,40 @@ const BURST_LOOK = {
   conduit: ['rgb(150,200,255)', 'rgb(50,110,200)', 'rgb(15,35,80)', 'rgba(185,140,255,0.8)'],
   nest: ['rgb(210,150,230)', 'rgb(120,50,140)', 'rgb(50,15,60)', 'rgba(160,90,200,0.8)']
 };
+/* Wreckage with no picture (a ground the GM made, or before its tiles load):
+   a few jagged shards of plate and a scatter of grit, laid by the square so
+   neighbouring heaps differ and the same deck draws the same way. */
+function drawDebris(ctx, x0, y0, px, cx, cy) {
+  let s = ((cx * 73856093) ^ (cy * 19349663)) >>> 0;
+  const r = () => { s = (s * 1664525 + 1013904223) >>> 0; return s / 4294967296; };
+  ctx.save();
+  for (let i = 0; i < 4; i++) {
+    const mx = x0 + px * (0.25 + r() * 0.5), my = y0 + px * (0.25 + r() * 0.5);
+    const sz = px * (0.14 + r() * 0.16);
+    const a0 = r() * Math.PI * 2;
+    ctx.beginPath();
+    for (let k = 0; k < 5; k++) {
+      const a = a0 + (k / 5) * Math.PI * 2;
+      const d = sz * (0.55 + r() * 0.6);
+      const px2 = mx + Math.cos(a) * d, py2 = my + Math.sin(a) * d;
+      if (k === 0) ctx.moveTo(px2, py2); else ctx.lineTo(px2, py2);
+    }
+    ctx.closePath();
+    const g = 70 + Math.floor(r() * 50);
+    ctx.fillStyle = `rgba(${g + 8},${g},${g - 6},0.95)`;
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(20,18,16,0.9)';
+    ctx.lineWidth = Math.max(1, px * 0.025);
+    ctx.stroke();
+  }
+  ctx.fillStyle = 'rgba(150,140,125,0.85)';
+  for (let i = 0; i < 7; i++) {
+    const d = Math.max(1, px * (0.02 + r() * 0.03));
+    ctx.fillRect(x0 + px * (0.12 + r() * 0.76), y0 + px * (0.12 + r() * 0.76), d, d);
+  }
+  ctx.restore();
+}
+
 function drawTank(ctx, x0, y0, px, kind = 'tank') {
   const [c0, c1, c2, stripe] = BURST_LOOK[kind] || BURST_LOOK.tank;
   ctx.save();
@@ -2582,12 +2616,20 @@ export default function BattleMap({
   const tokenSrc = (ground, role) => {
     const custom = resolveTheme(ground, customThemes);
     if (custom && custom.custom) return null;
-    const dir = tokenDirFor(ground);
+    const dir = tokenDirFor(ground, role);
     return dir ? `/maps/tokens/${dir}/${role}.webp` : null;
   };
 
+  /* Whether the map is still on screen, for the pictures that arrive after it
+     has gone. Not a per-run flag: a picture asked for by one run of the
+     effect below lands after the deck has changed and the next run has begun,
+     and that run skips it as already asked for. Dropped on arrival, it would
+     leave its squares flat for the rest of the session, which is what opening
+     a deck and changing it straight away (the ship plan does) always did. */
+  const artAlive = useRef(true);
+  useEffect(() => { artAlive.current = true; return () => { artAlive.current = false; }; }, []);
+
   useEffect(() => {
-    let cancelled = false;
     const wanted = new Set(tokenNeeds);
     // Props the GM has since erased are dropped, the way the floors are: a
     // session spent trying cover types should not end holding every token in
@@ -2605,15 +2647,15 @@ export default function BattleMap({
       tokensRef.current.set(k, null);
       const img = new Image();
       img.onload = () => {
-        if (cancelled) return;
+        // Kept whenever the deck still wants it, whichever run asked.
+        if (!artAlive.current || !tokensRef.current.has(k)) return;
         tokensRef.current.set(k, img);
         setTokenTick((t) => t + 1);
       };
-      img.onerror = () => { if (!cancelled) setTokenTick((t) => t + 1); };
+      img.onerror = () => { if (artAlive.current) setTokenTick((t) => t + 1); };
       img.src = src;
     }
     setTokenTick((t) => t + 1);
-    return () => { cancelled = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tokenKey, customThemes]);
 
@@ -2628,7 +2670,6 @@ export default function BattleMap({
   const sheetsRef = useRef(new Map());
 
   useEffect(() => {
-    let cancelled = false;
     for (const id of groundIds) {
       const t = resolveTheme(id, customThemes);
       /* THE INDEX CARRIES A BOOLEAN, NOT A SHEET. The grounds list is fetched
@@ -2645,15 +2686,17 @@ export default function BattleMap({
       sheetsRef.current.set(id, { src: sheet, cells: null });
       imageFrom(sheet)
         .then((img) => {
-          if (cancelled) return;
+          // The same rule as the tokens above: kept while the claim it
+          // answers is still the one standing, whichever run made it.
+          const claim = sheetsRef.current.get(id);
+          if (!artAlive.current || !claim || claim.src !== sheet) return;
           sheetsRef.current.set(id, { src: sheet, cells: sliceSheet(img) });
           setTokenTick((n) => n + 1);
         })
         // A sheet that will not decode leaves that ground's props flat, which
         // is what a ground with no sheet at all does.
-        .catch(() => { if (!cancelled) setTokenTick((n) => n + 1); });
+        .catch(() => { if (artAlive.current) setTokenTick((n) => n + 1); });
     }
-    return () => { cancelled = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [groundKey, customThemes]);
 
@@ -4653,6 +4696,7 @@ export default function BattleMap({
            which is the distinction the grey boxes were drawing by hand. */
         const tok = tokenAt('cover', rec.id, null, cx, cy, rec.turn);
         if (tok) { withContactShadow(ctx, px, z, () => drawToken(ctx, tok, x0, y0, px)); worn(); return; }
+        if (cv.id === 'debris') { withContactShadow(ctx, px, z, () => drawDebris(ctx, x0, y0, px, cx, cy)); worn(); return; }
         /* No picture for it: the flat drawing, and a barrier drawn flat
            follows its own direction too — a bar along the bottom edge when it
            lies across the square, down the right-hand edge when it stands. */
